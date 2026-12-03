@@ -12,13 +12,24 @@ core/
   cache.py          Redis with local TTL cache fallback
   config.py         Pydantic Settings and environment configuration
   context.py        KernelContext service container passed to plugins
+  database.py       Async SQLAlchemy engine, session factory, and DB health check
   event_bus.py      Async publish/subscribe notifications
   hooks.py          Ordered, fail-isolated action interception pipeline
   logger.py         Shared structured/contextual logging
   permissions.py    Capability and role registry
   registry.py       Plugin health state and error circuit breaker
   scheduler.py      Plugin-owned interval tasks and graceful shutdown
+  storage.py        Supabase Storage with local media fallback
   ws_manager.py     WebSocket connections and resilient fan-out
+models/
+  base.py           SQLAlchemy DeclarativeBase and naming conventions
+  user.py           Users, verification codes, and revoked tokens
+  social.py         Friend requests and user blocks
+  chat.py           Chats, memberships, and messages
+  moderation.py     Reports and audit trail
+alembic/
+  env.py            Async migration environment
+  versions/         Versioned schema revisions
 plugins/
   <plugin_name>/
     __init__.py
@@ -63,6 +74,52 @@ main.py              FastAPI assembly, plugin discovery, lifecycle, core routes
    notifications, modals, API requests, and WebSockets are exposed through
    `window.PulseCore`.
 
+## Database and storage
+
+`core/database.py` creates one SQLAlchemy 2.x async engine and an
+`async_sessionmaker` exposed as `db_session_factory`. Plugins can inject sessions
+with `Depends(get_db)` or use `kernel.db_session_factory`. PostgreSQL URLs
+(`postgres://`, `postgresql://`, and other `postgresql+...` driver schemes) are
+normalized to `postgresql+asyncpg://`; the asyncpg statement cache is disabled
+for compatibility with Supavisor/PgBouncer. When `DATABASE_URL` is absent, the
+engine uses `sqlite+aiosqlite:///./local_pulse.db`.
+
+At startup, `init_db()` attempts `Base.metadata.create_all`; a database outage is
+reported in system status and does not prevent the application from starting.
+`GET /health` runs a real `SELECT 1` database ping and reports its latency and
+backend. `get_db()` yields an `AsyncSession`; callers own transaction commits
+and rollbacks. Engine connections are disposed during shutdown.
+
+`core/storage.py` uses the `pulse-media` Supabase Storage bucket when both
+Supabase credentials are configured. With no credentials and `ENV=local`,
+uploads are stored under `local_media/` and served from `/media/...`. Local
+storage is deliberately disabled in production. The health endpoint calls
+`list_buckets()` for Supabase Storage and reports local fallback explicitly.
+Supabase SDK calls that are synchronous are run in worker threads.
+
+Alembic is configured for async PostgreSQL and SQLite in `alembic/env.py`.
+`alembic upgrade head` applies versioned schema changes; the initial revision
+recognizes a complete schema already created by startup `create_all`. Generate
+subsequent revisions with `alembic revision --autogenerate -m "description"`
+and review generated operations before applying them. `create_all` creates
+missing tables, but does not alter existing columns; use Alembic for schema
+changes.
+
+### ORM tables
+
+| Table | Purpose and key fields |
+| --- | --- |
+| `users` | Public ID, lowercase unique username, display/email/password data, role, ban state, last-seen and creation timestamps |
+| `email_verifications` | Indexed email, six-digit code, registration/reset purpose, expiry and used state |
+| `revoked_tokens` | Unique indexed token JTI and expiry for logout revocation |
+| `friendships` | Requester/addressee user FKs, pending/accepted/declined status, unique directed pair and timestamps |
+| `user_blocks` | Blocker/blocked user FKs, unique directed pair and creation timestamp |
+| `chats` | Direct/group/AI-personal type, optional title/avatar/owner and timestamps |
+| `chat_members` | Chat/user membership, owner/admin/member role, join time and optional last-read message FK |
+| `messages` | Chat/sender FKs, sender and message types, text/media/reply metadata, deletion flags and timestamps |
+| `moderation_reports` | Reporter/target/chat/message FKs, reason, resolution status/actor and creation time |
+| `audit_logs` | Actor FK, action key, JSON target details and creation timestamp |
+
 ## Creating a plugin
 
 Create `plugins/<python_package_name>/` with an `__init__.py` and a `plugin.py`.
@@ -72,7 +129,8 @@ module-level string `title` supplies the human-readable display name.
 
 New plugins should define `setup(app, kernel)`. The supplied `KernelContext`
 provides `event_bus`, `hooks`, `cache`, `ws_manager`, `registry`, `scheduler`,
-`permissions`, and `settings`. `setup` may be synchronous or asynchronous.
+`permissions`, `settings`, `db_session_factory`, and `storage`. `setup` may be
+synchronous or asynchronous.
 Legacy `setup(app, event_bus, cache, registry)` plugins remain supported.
 An exception or invalid router marks only that plugin offline.
 

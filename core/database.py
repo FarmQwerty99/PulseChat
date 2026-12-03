@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from core.config import settings
+from core.logger import get_logger
+from models import Base
+
+logger = get_logger(__name__)
+SQLITE_FALLBACK_URL = "sqlite+aiosqlite:///./local_pulse.db"
+DATABASE_OPERATION_TIMEOUT = 8.0
+
+
+def get_async_database_url() -> str:
+    configured_url = (
+        settings.database_url.get_secret_value() if settings.database_url else None
+    )
+    if configured_url is not None:
+        configured_url = configured_url.strip()
+    if not configured_url:
+        return SQLITE_FALLBACK_URL
+    if configured_url.startswith("postgres://"):
+        configured_url = configured_url.replace("postgres://", "postgresql+asyncpg://", 1)
+    elif configured_url.startswith("postgresql://"):
+        configured_url = configured_url.replace(
+            "postgresql://",
+            "postgresql+asyncpg://",
+            1,
+        )
+    if configured_url.startswith("postgresql+"):
+        parsed_url = urlsplit(configured_url)
+        if not parsed_url.netloc:
+            return configured_url
+        query = parse_qsl(parsed_url.query, keep_blank_values=True)
+        if any(key == "sslmode" for key, _ in query):
+            query = [
+                ("ssl" if key == "sslmode" else key, value)
+                for key, value in query
+            ]
+        return urlunsplit(
+            parsed_url._replace(
+                scheme="postgresql+asyncpg",
+                query=urlencode(query),
+            )
+        )
+    if configured_url.startswith("sqlite://"):
+        return configured_url.replace("sqlite://", "sqlite+aiosqlite://", 1)
+    return configured_url
+
+
+DATABASE_URL = get_async_database_url()
+IS_POSTGRESQL = DATABASE_URL.startswith("postgresql+asyncpg://")
+_connect_args: dict[str, Any] = (
+    {"statement_cache_size": 0} if IS_POSTGRESQL else {}
+)
+
+engine: AsyncEngine = create_async_engine(
+    DATABASE_URL,
+    connect_args=_connect_args,
+    pool_pre_ping=True,
+)
+db_session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
+    bind=engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+)
+
+
+async def init_db() -> dict[str, str]:
+    try:
+        async with asyncio.timeout(DATABASE_OPERATION_TIMEOUT):
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+        logger.info("Database schema is ready", extra={"module_context": "database"})
+        return {
+            "status": "awake",
+            "backend": "postgresql" if IS_POSTGRESQL else "sqlite",
+        }
+    except Exception as exc:
+        logger.exception("Database initialization failed; application will continue")
+        return {
+            "status": "error",
+            "backend": "postgresql" if IS_POSTGRESQL else "sqlite",
+            "message": str(exc)[:300] or exc.__class__.__name__,
+        }
+
+
+async def get_db() -> AsyncIterator[AsyncSession]:
+    async with db_session_factory() as session:
+        yield session
+
+
+async def ping_db() -> dict[str, str | float]:
+    started_at = time.perf_counter()
+    try:
+        async with asyncio.timeout(DATABASE_OPERATION_TIMEOUT):
+            async with engine.connect() as connection:
+                await connection.execute(text("SELECT 1"))
+        latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
+        return {
+            "status": "awake",
+            "backend": "postgresql" if IS_POSTGRESQL else "sqlite",
+            "latency_ms": latency_ms,
+        }
+    except Exception as exc:
+        latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
+        logger.warning(
+            "Database ping failed: %s",
+            str(exc)[:300] or exc.__class__.__name__,
+            extra={"module_context": "database"},
+        )
+        return {
+            "status": "error",
+            "backend": "postgresql" if IS_POSTGRESQL else "sqlite",
+            "latency_ms": latency_ms,
+        }
+
+
+async def dispose_db() -> None:
+    await engine.dispose()

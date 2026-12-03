@@ -9,7 +9,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -17,17 +16,19 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from supabase import Client, create_client
+from supabase import create_client
 
 from core.cache import SafeCache
 from core.config import settings
 from core.context import KernelContext
+from core.database import db_session_factory, dispose_db, init_db, ping_db
 from core.event_bus import EventBus
 from core.hooks import HookPipeline
 from core.logger import get_logger
 from core.permissions import PermissionRegistry
 from core.registry import PluginRegistry
 from core.scheduler import KernelScheduler
+from core.storage import MEDIA_DIRECTORY, StorageService
 from core.ws_manager import ConnectionManager
 
 logger = get_logger(__name__)
@@ -134,8 +135,7 @@ async def _discover_plugins(
 async def _initialize_supabase(app: FastAPI) -> None:
     if not settings.supabase_url or not settings.supabase_key:
         app.state.supabase = None
-        app.state.database_status = "local_fallback"
-        app.state.storage_status = "local_fallback"
+        app.state.supabase_api_status = "local_fallback"
         logger.info("Supabase credentials not configured; using local fallback")
         return
     try:
@@ -143,63 +143,41 @@ async def _initialize_supabase(app: FastAPI) -> None:
             settings.supabase_url,
             settings.supabase_key.get_secret_value(),
         )
-        app.state.database_status = "configured"
-        app.state.storage_status = "configured"
-        app.state.supabase_health_lock = asyncio.Lock()
+        app.state.supabase_api_status = "configured"
     except Exception:
         app.state.supabase = None
-        app.state.database_status = "local_fallback"
-        app.state.storage_status = "local_fallback"
+        app.state.supabase_api_status = "error"
         logger.exception("Supabase client initialization failed; using local fallback")
 
 
-async def _check_supabase(app: FastAPI) -> dict[str, str]:
-    client: Client | None = app.state.supabase
-    if client is None:
-        return {
-            "database": "local_fallback",
-            "storage": "local_fallback",
-        }
+async def _ping_supabase_api(app: FastAPI) -> dict[str, str]:
+    if settings.supabase_url is None or settings.supabase_key is None:
+        return {"status": "local_fallback"}
+    if app.state.supabase is None:
+        return {"status": "error"}
+    try:
+        async with asyncio.timeout(4.0):
+            import httpx
 
-    lock: asyncio.Lock = app.state.supabase_health_lock
-    async with lock:
-        headers = {
-            "apikey": settings.supabase_key.get_secret_value(),  # type: ignore[union-attr]
-            "Authorization": f"Bearer {settings.supabase_key.get_secret_value()}",  # type: ignore[union-attr]
-        }
-        try:
             async with httpx.AsyncClient(timeout=4.0) as http_client:
                 response = await http_client.get(
                     f"{settings.supabase_url.rstrip('/')}/rest/v1/",
-                    headers=headers,
+                    headers={
+                        "apikey": settings.supabase_key.get_secret_value(),
+                        "Authorization": (
+                            f"Bearer {settings.supabase_key.get_secret_value()}"
+                        ),
+                    },
                 )
                 response.raise_for_status()
-            app.state.database_status = "online"
-        except Exception as exc:
-            app.state.database_status = "offline"
-            logger.warning(
-                "Supabase database health check failed: %s",
-                _error_message(exc),
-                extra={"module_context": "supabase"},
-            )
-
-        try:
-            await asyncio.wait_for(
-                asyncio.to_thread(client.storage.list_buckets),
-                timeout=6.0,
-            )
-            app.state.storage_status = "online"
-        except Exception as exc:
-            app.state.storage_status = "offline"
-            logger.warning(
-                "Supabase Storage health check failed: %s",
-                _error_message(exc),
-                extra={"module_context": "supabase"},
-            )
-    return {
-        "database": app.state.database_status,
-        "storage": app.state.storage_status,
-    }
+        return {"status": "awake"}
+    except Exception as exc:
+        logger.warning(
+            "Supabase API ping failed: %s",
+            _error_message(exc),
+            extra={"module_context": "supabase"},
+        )
+        return {"status": "error"}
 
 
 @asynccontextmanager
@@ -214,29 +192,43 @@ async def lifespan(app: FastAPI):
     app.state.hooks = HookPipeline(app.state.registry)
     app.state.scheduler = KernelScheduler(app.state.registry)
     app.state.permissions = PermissionRegistry()
-    app.state.kernel = KernelContext(
-        event_bus=app.state.event_bus,
-        hooks=app.state.hooks,
-        cache=app.state.cache,
-        ws_manager=app.state.ws_manager,
-        registry=app.state.registry,
-        scheduler=app.state.scheduler,
-        permissions=app.state.permissions,
-        settings=settings,
-    )
-    await app.state.cache.start()
-    await _initialize_supabase(app)
-    await _discover_plugins(app, app.state.kernel)
-    await app.state.scheduler.start()
     try:
+        await app.state.cache.start()
+        database_status = await init_db()
+        app.state.database_status = database_status["status"]
+        app.state.database_backend = database_status["backend"]
+        await _initialize_supabase(app)
+        app.state.storage = StorageService(client=app.state.supabase)
+        await app.state.storage.start()
+        app.state.storage_status = app.state.storage.initial_status
+        app.state.kernel = KernelContext(
+            event_bus=app.state.event_bus,
+            hooks=app.state.hooks,
+            cache=app.state.cache,
+            ws_manager=app.state.ws_manager,
+            registry=app.state.registry,
+            scheduler=app.state.scheduler,
+            permissions=app.state.permissions,
+            settings=settings,
+            db_session_factory=db_session_factory,
+            storage=app.state.storage,
+        )
+        await _discover_plugins(app, app.state.kernel)
+        await app.state.scheduler.start()
         yield
     finally:
         await app.state.scheduler.stop()
         await app.state.cache.close()
+        await dispose_db()
 
 
 app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+app.mount(
+    "/media",
+    StaticFiles(directory=MEDIA_DIRECTORY, check_dir=False),
+    name="media",
+)
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
 
@@ -319,7 +311,9 @@ async def system_status(request: Request) -> dict[str, Any]:
         "uptime_seconds": round(time.monotonic() - request.app.state.started_at, 2),
         "cache": cache_status,
         "database": request.app.state.database_status,
+        "database_backend": request.app.state.database_backend,
         "storage": request.app.state.storage_status,
+        "supabase_api": request.app.state.supabase_api_status,
         "plugins": plugins,
     }
 
@@ -346,12 +340,21 @@ async def plugin_asset(
 @app.get("/health")
 async def health(request: Request) -> dict[str, Any]:
     cache_status = await request.app.state.cache.ping()
-    supabase_status = await _check_supabase(request.app)
+    database_status, storage_status, supabase_api_status = await asyncio.gather(
+        ping_db(),
+        request.app.state.storage.ping_storage(),
+        _ping_supabase_api(request.app),
+    )
+    request.app.state.database_status = database_status["status"]
+    request.app.state.storage_status = storage_status["status"]
+    request.app.state.supabase_api_status = supabase_api_status["status"]
     return {
         "status": "ok",
         "app_version": settings.app_version,
         "nodes": {
             "cache": cache_status,
-            **supabase_status,
+            "database": database_status,
+            "storage": storage_status,
+            "supabase_api": supabase_api_status,
         },
     }
