@@ -300,10 +300,14 @@ async def system_status(request: Request) -> dict[str, Any]:
     for plugin_name, plugin_info in plugins.items():
         static_dir = BASE_DIR / "plugins" / plugin_name / "static"
         assets = {}
-        for asset_name, asset_type in (("plugin.js", "js"), ("plugin.css", "css")):
-            asset_path = static_dir / asset_name
-            if asset_path.is_file():
-                assets[asset_type] = f"/plugins/{plugin_name}/assets/{asset_name}"
+        for asset_type, asset_names in (
+            ("js", ("plugin.js", "auth.js")),
+            ("css", ("plugin.css", "auth.css")),
+        ):
+            for asset_name in asset_names:
+                if (static_dir / asset_name).is_file():
+                    assets[asset_type] = f"/plugins/{plugin_name}/assets/{asset_name}"
+                    break
         plugin_info["assets"] = assets
     return {
         "app_name": settings.app_name,
@@ -326,7 +330,7 @@ async def plugin_asset(
 ) -> FileResponse:
     if not PLUGIN_NAME_PATTERN.fullmatch(plugin_name):
         raise HTTPException(status_code=404, detail="Asset not found")
-    if asset_name not in {"plugin.js", "plugin.css"}:
+    if asset_name not in {"plugin.js", "plugin.css", "auth.js", "auth.css"}:
         raise HTTPException(status_code=404, detail="Asset not found")
     if await request.app.state.registry.get(plugin_name) is None:
         raise HTTPException(status_code=404, detail="Asset not found")

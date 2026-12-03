@@ -168,7 +168,8 @@ Synchronous and asynchronous hook and interval handlers are supported.
 Optional browser assets use the fixed names `plugins/<name>/static/plugin.js`
 and `plugins/<name>/static/plugin.css`. The status endpoint advertises existing
 assets and the browser loads them once per page; a failed asset does not affect
-server startup or other plugins.
+server startup or other plugins. The auth plugin also supports its existing
+`auth.js` and `auth.css` asset names for compatibility with its package layout.
 
 Available browser slots:
 
@@ -192,4 +193,34 @@ and `PulseCore.connectWebSocket(...)` for shared browser services.
 
 | Plugin | Package | Description |
 | --- | --- | --- |
-| _No plugins installed yet_ | — | — |
+| Авторизация и профиль | `plugins/auth/` | Регистрация и вход по email/паролю, JWT-сессии с отзывом токенов, профили, аватары и восстановление пароля |
+
+### Auth plugin
+
+`plugins/auth/` exports its router and `setup(app, kernel)` through
+`plugin.py`; the kernel mounts the endpoints under `/api/auth`. It registers
+account-related capabilities and an hourly scheduler task that removes expired
+email verification codes and revoked-token records. The browser assets
+`static/auth.js` and `static/auth.css` are advertised by `/api/system/status`
+and loaded by the kernel without changing the core page for future auth UI
+updates.
+
+The API includes:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/auth/register/request-code` | Request a short-lived registration email code |
+| `POST /api/auth/register/confirm` | Confirm a code, create the account, and return a JWT |
+| `POST /api/auth/login` | Start a 24-hour or 30-day JWT session |
+| `POST /api/auth/logout` | Revoke the current JWT in the database and cache |
+| `GET /api/auth/me` | Return the authenticated user's profile |
+| `PATCH /api/auth/profile` | Update the display name, username, or biography |
+| `POST /api/auth/avatar` | Validate and upload a profile image through `StorageService` |
+| `POST /api/auth/password/request-code` | Request a password-reset code |
+| `POST /api/auth/password/confirm` | Confirm the code and update the password |
+
+In local mode without SMTP, verification codes are logged and returned as
+`dev_code` for development. Production requires configured SMTP for code
+delivery. Other plugins can reuse `get_current_user` and
+`get_current_user_ws` from `plugins.auth.dependencies` to authenticate HTTP and
+WebSocket requests.
