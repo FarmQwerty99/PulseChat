@@ -89,11 +89,28 @@ class SystemKernelClient {
     await this.loadPluginAssets(status);
   }
 
-  renderStatus(status) {
+renderStatus(status) {
     const currentVersion = String(status.app_version ?? "unknown");
     document.querySelector("#app-version").textContent = currentVersion;
-    document.querySelector("#system-label").textContent =
-      status.cache?.status === "online" ? "Система работает штатно" : "Локальный режим";
+
+    const isProd = status.env === "production";
+    const dbName = status.database_backend === "postgresql" ? "PostgreSQL" : "SQLite";
+    const cacheName = status.cache?.status === "online" ? "Redis" : "Memory";
+    const storageOk = status.storage?.status === "online" || status.storage === "online";
+
+    const topLabel = `${isProd ? "Production" : "Local"} • ${dbName} + ${cacheName}`;
+    const labelEl = document.querySelector("#system-label");
+    if (labelEl) {
+      labelEl.textContent = topLabel;
+      labelEl.title = `БД: ${status.database ?? dbName} | Кэш: ${status.cache?.status ?? cacheName} | Storage: ${storageOk ? "online" : "local"}`;
+    }
+
+    const sidebarStatusEl = document.querySelector("#sidebar-runtime-status");
+    if (sidebarStatusEl) {
+      sidebarStatusEl.textContent = isProd
+        ? `${dbName} • ${cacheName}`
+        : `Локальный стенд (${dbName})`;
+    }
 
     if (this.version !== null && this.version !== currentVersion) this.showUpdateBanner();
     this.version = currentVersion;

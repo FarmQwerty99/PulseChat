@@ -312,6 +312,7 @@ async def system_status(request: Request) -> dict[str, Any]:
     return {
         "app_name": settings.app_name,
         "app_version": settings.app_version,
+        "env": settings.env,
         "uptime_seconds": round(time.monotonic() - request.app.state.started_at, 2),
         "cache": cache_status,
         "database": request.app.state.database_status,
