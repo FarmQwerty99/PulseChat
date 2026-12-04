@@ -66,6 +66,10 @@ class SystemKernelClient {
     this.modalOverlay = null;
     this.modalPreviousFocus = null;
     this.slotOrder = 0;
+    this.buttonBusyStates = new WeakMap();
+    this.currentClickButton = null;
+    document.addEventListener("click", this.handleButtonClick, true);
+    document.addEventListener("submit", this.handleFormSubmit, true);
   }
 
   async start() {
@@ -365,18 +369,38 @@ class SystemKernelClient {
   }
 
   openModal(htmlContent, { maxWidth = "720px" } = {}) {
+    const content = document.createElement("div");
+    content.className = "modal-content";
+    if (typeof htmlContent === "string") {
+      const template = document.createElement("template");
+      template.innerHTML = htmlContent;
+      content.append(sanitizeFragment(template.content));
+    } else if (htmlContent instanceof Node) {
+      content.append(sanitizeFragment(htmlContent));
+    } else {
+      throw new TypeError("Modal content must be an HTML string or Node");
+    }
+
     const previousFocus = this.modalOverlay
       ? this.modalPreviousFocus
       : document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    this.closeModal(false);
+    if (this.modalOverlay) this.closeModal(false, true);
+    this.lockModalBackground();
     this.modalPreviousFocus = previousFocus;
     const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    overlay.className = "modal-backdrop";
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay) this.closeModal();
     });
+    overlay.addEventListener(
+      "wheel",
+      (event) => {
+        if (event.target === overlay) event.preventDefault();
+      },
+      { passive: false },
+    );
     const dialog = document.createElement("section");
     dialog.className = "modal-dialog";
     dialog.setAttribute("role", "dialog");
@@ -389,17 +413,6 @@ class SystemKernelClient {
     close.setAttribute("aria-label", "Закрыть окно");
     close.textContent = "×";
     close.addEventListener("click", () => this.closeModal());
-    const content = document.createElement("div");
-    content.className = "modal-content";
-    if (typeof htmlContent === "string") {
-      const template = document.createElement("template");
-      template.innerHTML = htmlContent;
-      content.append(sanitizeFragment(template.content));
-    } else if (htmlContent instanceof Node) {
-      content.append(sanitizeFragment(htmlContent));
-    } else {
-      throw new TypeError("Modal content must be an HTML string or Node");
-    }
     dialog.append(close, content);
     overlay.append(dialog);
     this.modalRoot.append(overlay);
@@ -413,33 +426,134 @@ class SystemKernelClient {
     if (event.key === "Escape") this.closeModal();
   };
 
-  closeModal(restoreFocus = true) {
-    if (!this.modalOverlay) return;
+  lockModalBackground() {
+    document.body.classList.add("modal-open");
+    document.querySelector(".app-shell")?.setAttribute("inert", "");
+  }
+
+  unlockModalBackground() {
+    document.body.classList.remove("modal-open");
+    document.querySelector(".app-shell")?.removeAttribute("inert");
+  }
+
+  closeModal(restoreFocus = true, preserveBackgroundLock = false) {
+    if (!this.modalOverlay) {
+      if (!preserveBackgroundLock) this.unlockModalBackground();
+      return;
+    }
     const overlay = this.modalOverlay;
     this.modalOverlay = null;
     overlay.classList.add("is-closing");
     document.removeEventListener("keydown", this.handleModalKeydown);
+    if (!preserveBackgroundLock) this.unlockModalBackground();
     if (restoreFocus && this.modalPreviousFocus?.isConnected) this.modalPreviousFocus.focus();
     this.modalPreviousFocus = null;
     window.setTimeout(() => overlay.remove(), 220);
   }
 
   async apiFetch(input, init = {}) {
-    const response = await fetch(input, init);
-    if (response.status === 503) {
-      let payload = {};
-      try {
-        payload = await response.clone().json();
-      } catch {
-        payload = {};
+    const activeElement = document.activeElement;
+    const button =
+      this.currentClickButton instanceof HTMLButtonElement &&
+      this.isMutationButton(this.currentClickButton)
+        ? this.currentClickButton
+        : activeElement instanceof HTMLButtonElement && this.isMutationButton(activeElement)
+          ? activeElement
+          : null;
+    if (button) this.beginButtonRequest(button);
+    try {
+      const response = await fetch(input, init);
+      if (response.status === 503) {
+        let payload = {};
+        try {
+          payload = await response.clone().json();
+        } catch {
+          payload = {};
+        }
+        this.showToast({
+          title: payload.title || payload.plugin || "Сервис недоступен",
+          message: payload.message || "Сервис временно недоступен.",
+          type: "warning",
+        });
       }
-      this.showToast({
-        title: payload.title || payload.plugin || "Сервис недоступен",
-        message: payload.message || "Сервис временно недоступен.",
-        type: "warning",
-      });
+      return response;
+    } finally {
+      if (button) this.endButtonRequest(button);
     }
-    return response;
+  }
+
+  handleButtonClick = (event) => {
+    const target = event.target;
+    const button = target instanceof Element ? target.closest("button") : null;
+    if (!button || !this.isMutationButton(button)) return;
+    if (button.dataset.busy === "true") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    this.setClickButton(button);
+  };
+
+  handleFormSubmit = (event) => {
+    const button = event.submitter;
+    if (!(button instanceof HTMLButtonElement) || !this.isMutationButton(button)) return;
+    if (button.dataset.busy === "true") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    this.setClickButton(button);
+  };
+
+  isMutationButton(button) {
+    if (button.matches(".tab-btn, [data-tab]")) return false;
+    return button.matches("[data-network-mutation]") ||
+      (button.form !== null && button.type === "submit");
+  }
+
+  setClickButton(button) {
+    this.currentClickButton = button;
+    window.setTimeout(() => {
+      if (this.currentClickButton === button) this.currentClickButton = null;
+    }, 0);
+  }
+
+  setButtonBusy(button) {
+    if (this.buttonBusyStates.has(button)) return;
+    const state = {
+      pendingRequests: 0,
+      wasDisabled: button.disabled,
+      spinner: document.createElement("span"),
+    };
+    state.spinner.className = "button-spinner";
+    state.spinner.setAttribute("aria-hidden", "true");
+    button.dataset.busy = "true";
+    button.setAttribute("aria-busy", "true");
+    button.disabled = true;
+    button.append(state.spinner);
+    this.buttonBusyStates.set(button, state);
+  }
+
+  beginButtonRequest(button) {
+    this.setButtonBusy(button);
+    const state = this.buttonBusyStates.get(button);
+    if (state) state.pendingRequests += 1;
+  }
+
+  endButtonRequest(button) {
+    const state = this.buttonBusyStates.get(button);
+    if (!state) return;
+    state.pendingRequests = Math.max(0, state.pendingRequests - 1);
+    this.releaseButtonIfIdle(button, state);
+  }
+
+  releaseButtonIfIdle(button, state) {
+    if (state.pendingRequests > 0) return;
+    button.removeAttribute("data-busy");
+    button.removeAttribute("aria-busy");
+    button.disabled = state.wasDisabled;
+    state.spinner.remove();
+    this.buttonBusyStates.delete(button);
   }
 
   connectWebSocket(path, { onOpen, onMessage, onClose, onError } = {}) {

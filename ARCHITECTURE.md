@@ -194,6 +194,7 @@ and `PulseCore.connectWebSocket(...)` for shared browser services.
 | Plugin | Package | Description |
 | --- | --- | --- |
 | Авторизация и профиль | `plugins/auth/` | Регистрация и вход по email/паролю, JWT-сессии с отзывом токенов, профили, аватары и восстановление пароля |
+| Друзья и контакты | `plugins/social/` | Поиск пользователей, заявки и список друзей, WebSocket-уведомления и черный список |
 
 ### Auth plugin
 
@@ -224,3 +225,43 @@ In local mode without SMTP, verification codes are logged and returned as
 delivery. Other plugins can reuse `get_current_user` and
 `get_current_user_ws` from `plugins.auth.dependencies` to authenticate HTTP and
 WebSocket requests.
+
+### Social plugin
+
+`plugins/social/` exports its router and `setup(app, kernel)` through
+`plugin.py`; the kernel mounts the API under `/api/social`. It uses the existing
+`Friendship` and `UserBlock` tables and does not add schema migrations.
+Authenticated HTTP routes use `get_current_user`; its `/ws` endpoint uses
+`get_current_user_ws`, refreshes the online TTL while connected, and closes
+revoked or expired sessions. Search results contain a public user card, current
+online/last-seen state, and the relationship state from the requesting user's
+perspective.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/social/search?q=...` | Search by `@username`, `#public_id`, or display name; returns up to 20 non-banned users |
+| `GET /api/social/friends` | Return accepted friends plus incoming and outgoing pending requests |
+| `POST /api/social/friends/request` | Create a request or accept an existing reciprocal request |
+| `POST /api/social/friends/respond` | Accept or decline an incoming request |
+| `DELETE /api/social/friends/{user_id}` | Remove a friend or cancel an outgoing request |
+| `POST /api/social/block/{user_id}` | Block a user and remove friendship/request rows between the users |
+| `DELETE /api/social/block/{user_id}` | Remove the current user's block |
+| `GET /api/social/blocked` | List users blocked by the current user |
+| `WS /api/social/ws?token=<JWT>` | Receive friend-request and friend-accepted events |
+
+The plugin publishes `social.friend_request_sent` and
+`social.friendship_accepted` through `EventBus`; isolated subscribers deliver
+`social.friend_request` and `social.friend_accepted` messages through the
+connection manager. It registers `before_message_send` at priority `10`.
+The hook checks `sender_id` plus `recipient_id` (or resolves the other member
+from a `direct` `chat_id`) and returns a denied `HookResult` when either party
+has blocked the other. Message plugins should provide these participant fields
+or a direct-chat ID in the hook context.
+
+The browser UI mounts a friends action in `sidebar-header-actions`, opens a
+single in-place contacts modal, and updates request counts and eight-second
+actionable WebSocket toasts. The existing kernel discovers only `plugin.js` and
+`plugin.css`, so these small compatibility entrypoints load the requested
+`social.js` and `social.css`. `setup()` serves those assets from the plugin's
+static directory at `/plugins/social/static/`; no core or `main.py` changes are
+needed.

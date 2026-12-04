@@ -3,12 +3,23 @@ const USERNAME_PATTERN = /^[a-z0-9_]{3,24}$/;
 
 let currentUser = null;
 let authDialog = null;
+let profileDialog = null;
 let authGateOpen = false;
 let registrationDraft = null;
 let activePreviewUrl = null;
 
 function readToken() {
-  return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+  try {
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (token) return token;
+  } catch {
+    // Continue with the tab-scoped session store when local storage is unavailable.
+  }
+  try {
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
 }
 
 function saveToken(token, rememberMe) {
@@ -60,45 +71,16 @@ async function request(path, { method = "GET", body, headers = {} } = {}) {
   return payload;
 }
 
-function mountModal(markup, { gate = authGateOpen, maxWidth = "480px" } = {}) {
-  if (!window.PulseCore) return null;
-  authGateOpen = gate;
-  authDialog = window.PulseCore.openModal(markup, { maxWidth });
-  if (gate) {
-    const overlay = authDialog.closest(".modal-overlay");
-    overlay.classList.add("auth-gate-overlay");
-    overlay.addEventListener(
-      "click",
-      (event) => {
-        if (event.target === overlay) event.stopImmediatePropagation();
-      },
-      true,
-    );
-  }
-  return authDialog;
-}
-
-document.addEventListener(
-  "keydown",
-  (event) => {
-    if (authGateOpen && event.key === "Escape") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }
-  },
-  true,
-);
-
 function loginMarkup() {
   return `
-    <div class="auth-modal">
+    <section class="auth-panel is-active" data-auth-view="login">
       <div class="auth-brand"><span class="auth-brand-mark">P</span><span>Pulse<span>Chat</span></span></div>
       <p class="auth-eyebrow">ВАШЕ РАБОЧЕЕ ПРОСТРАНСТВО</p>
       <h2 class="auth-heading">С возвращением</h2>
       <p class="auth-subheading">Войдите, чтобы продолжить общение.</p>
       <div class="auth-tabs" role="tablist">
-        <button class="auth-tab is-active" type="button" data-auth-tab="login">Вход</button>
-        <button class="auth-tab" type="button" data-auth-tab="register">Регистрация</button>
+        <button class="auth-tab is-active" type="button" data-auth-tab="login" aria-selected="true">Вход</button>
+        <button class="auth-tab" type="button" data-auth-tab="register" aria-selected="false">Регистрация</button>
       </div>
       <form class="auth-form" data-login-form>
         <label class="auth-field">Email или @никнейм
@@ -115,19 +97,19 @@ function loginMarkup() {
         <button class="auth-submit" type="submit">Войти в аккаунт <span>↗</span></button>
       </form>
       <p class="auth-legal">Продолжая, вы соглашаетесь с правилами безопасного использования PulseChat.</p>
-    </div>`;
+    </section>`;
 }
 
 function registrationStartMarkup() {
   return `
-    <div class="auth-modal">
+    <section class="auth-panel" data-auth-view="register" hidden>
       <div class="auth-brand"><span class="auth-brand-mark">P</span><span>Pulse<span>Chat</span></span></div>
       <p class="auth-eyebrow">НОВОЕ РАБОЧЕЕ ПРОСТРАНСТВО</p>
       <h2 class="auth-heading">Создайте аккаунт</h2>
       <p class="auth-subheading">Шаг 1 из 2 · данные профиля</p>
       <div class="auth-tabs" role="tablist">
-        <button class="auth-tab" type="button" data-auth-tab="login">Вход</button>
-        <button class="auth-tab is-active" type="button" data-auth-tab="register">Регистрация</button>
+        <button class="auth-tab" type="button" data-auth-tab="login" aria-selected="false">Вход</button>
+        <button class="auth-tab is-active" type="button" data-auth-tab="register" aria-selected="true">Регистрация</button>
       </div>
       <form class="auth-form" data-register-form>
         <label class="auth-field">Email
@@ -148,17 +130,17 @@ function registrationStartMarkup() {
         <p class="auth-error" data-auth-error role="alert"></p>
         <button class="auth-submit" type="submit">Продолжить <span>→</span></button>
       </form>
-    </div>`;
+    </section>`;
 }
 
-function registrationCodeMarkup(email) {
+function registrationCodeMarkup() {
   return `
-    <div class="auth-modal">
+    <section class="auth-panel" data-auth-view="register-code" hidden>
       <button class="auth-back" type="button" data-register-back>← Назад</button>
       <p class="auth-eyebrow">ПРОВЕРЬТЕ ПОЧТУ</p>
       <h2 class="auth-heading">Введите код</h2>
       <p class="auth-subheading">Мы отправили шестизначный код на <strong data-register-email></strong>. Код действует 10 минут.</p>
-      <div class="auth-dev-code" data-dev-code hidden></div>
+      <div class="auth-dev-code" data-register-dev-code hidden></div>
       <form class="auth-form" data-register-confirm>
         <label class="auth-field">Код подтверждения
           <input class="auth-code-input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required placeholder="000000">
@@ -166,55 +148,132 @@ function registrationCodeMarkup(email) {
         <p class="auth-error" data-auth-error role="alert"></p>
         <button class="auth-submit" type="submit">Подтвердить и создать аккаунт <span>↗</span></button>
       </form>
-    </div>`;
+    </section>`;
 }
 
-function forgotMarkup(step = "request") {
-  const confirmStep = step === "confirm";
+function forgotMarkup() {
   return `
-    <div class="auth-modal">
+    <section class="auth-panel" data-auth-view="forgot-request" hidden>
       <button class="auth-back" type="button" data-back-login>← Ко входу</button>
       <p class="auth-eyebrow">БЕЗОПАСНОСТЬ АККАУНТА</p>
       <h2 class="auth-heading">Восстановление пароля</h2>
-      <p class="auth-subheading">${confirmStep ? "Введите код из письма и новый пароль." : "Отправим код подтверждения на email аккаунта."}</p>
-      <div class="auth-dev-code" data-dev-code hidden></div>
-      <form class="auth-form" data-forgot-form data-step="${step}">
+      <p class="auth-subheading">Отправим код подтверждения на email аккаунта.</p>
+      <form class="auth-form" data-forgot-request-form>
         <label class="auth-field">Email
-          <input name="email" type="email" autocomplete="email" required placeholder="name@example.com" ${confirmStep ? "readonly" : ""}>
+          <input name="email" type="email" autocomplete="email" required placeholder="name@example.com">
         </label>
-        ${confirmStep ? `
-          <label class="auth-field">Код подтверждения
-            <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required placeholder="000000">
-          </label>
-          <label class="auth-field">Новый пароль
-            <input name="new_password" type="password" autocomplete="new-password" required minlength="6" maxlength="128">
-          </label>` : ""}
         <p class="auth-error" data-auth-error role="alert"></p>
-        <button class="auth-submit" type="submit">${confirmStep ? "Сохранить новый пароль" : "Отправить код"} <span>↗</span></button>
+        <button class="auth-submit" type="submit">Отправить код <span>↗</span></button>
       </form>
-    </div>`;
+    </section>
+    <section class="auth-panel" data-auth-view="forgot-confirm" hidden>
+      <button class="auth-back" type="button" data-back-login>← Ко входу</button>
+      <p class="auth-eyebrow">БЕЗОПАСНОСТЬ АККАУНТА</p>
+      <h2 class="auth-heading">Новый пароль</h2>
+      <p class="auth-subheading">Введите код из письма и задайте новый пароль.</p>
+      <div class="auth-dev-code" data-forgot-dev-code hidden></div>
+      <form class="auth-form" data-forgot-confirm-form>
+        <label class="auth-field">Email
+          <input name="email" type="email" autocomplete="email" readonly required>
+        </label>
+        <label class="auth-field">Код подтверждения
+          <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required placeholder="000000">
+        </label>
+        <label class="auth-field">Новый пароль
+          <input name="new_password" type="password" autocomplete="new-password" required minlength="6" maxlength="128">
+        </label>
+        <p class="auth-error" data-auth-error role="alert"></p>
+        <button class="auth-submit" type="submit">Сохранить новый пароль <span>↗</span></button>
+      </form>
+    </section>`;
 }
 
-function bindTabs(dialog) {
+function authModalMarkup() {
+  return `<div class="auth-modal">
+    ${loginMarkup()}
+    ${registrationStartMarkup()}
+    ${registrationCodeMarkup()}
+    ${forgotMarkup()}
+  </div>`;
+}
+
+function openAuthDialog(gate) {
+  if (!window.PulseCore) return null;
+  const overlay = authDialog?.closest(".modal-backdrop");
+  if (authDialog?.isConnected && overlay && !overlay.classList.contains("is-closing")) {
+    setAuthGate(gate);
+    return authDialog;
+  }
+  authDialog = window.PulseCore.openModal(authModalMarkup(), { maxWidth: "480px" });
+  bindAuthDialog(authDialog);
+  setAuthGate(gate);
+  return authDialog;
+}
+
+function setAuthGate(gate) {
+  authGateOpen = gate;
+  document.body.classList.toggle("auth-locked", gate);
+  const overlay = authDialog?.closest(".modal-backdrop");
+  if (!overlay) return;
+  overlay.classList.toggle("auth-gate-overlay", gate);
+  if (overlay.dataset.gateClickGuard === "true") return;
+  overlay.dataset.gateClickGuard = "true";
+  overlay.addEventListener(
+    "click",
+    (event) => {
+      if (authGateOpen && event.target === overlay) event.stopImmediatePropagation();
+    },
+    true,
+  );
+}
+
+function showAuthView(view, gate = authGateOpen) {
+  const dialog = openAuthDialog(gate);
+  if (!dialog) return null;
+  for (const panel of dialog.querySelectorAll("[data-auth-view]")) {
+    const active = panel.dataset.authView === view;
+    panel.hidden = !active;
+    panel.classList.toggle("is-active", active);
+  }
+  const selectedTab = view === "register" || view === "register-code" ? "register" : "login";
+  for (const tab of dialog.querySelectorAll("[data-auth-tab]")) {
+    const active = tab.dataset.authTab === selectedTab;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+  const activeError = dialog
+    .querySelector(`[data-auth-view="${view}"]`)
+    ?.querySelector("[data-auth-error]");
+  if (activeError) activeError.textContent = "";
+  return dialog;
+}
+
+document.addEventListener(
+  "keydown",
+  (event) => {
+    if (authGateOpen && event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  },
+  true,
+);
+
+function bindAuthDialog(dialog) {
   dialog.querySelectorAll("[data-auth-tab]").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      if (tab.dataset.authTab === "register") showRegistrationStart();
-      else showLogin(authGateOpen);
-    });
+    tab.addEventListener("click", () => showAuthView(tab.dataset.authTab));
   });
-}
+  dialog.querySelector("[data-forgot]").addEventListener("click", showForgotRequest);
+  dialog.querySelectorAll("[data-back-login]").forEach((button) => {
+    button.addEventListener("click", () => showLogin(authGateOpen));
+  });
+  dialog.querySelector("[data-register-back]").addEventListener("click", showRegistrationStart);
 
-function showLogin(gate = false) {
-  const dialog = mountModal(loginMarkup(), { gate });
-  bindTabs(dialog);
-  dialog.querySelector("[data-forgot]").addEventListener("click", () => showForgotRequest());
   dialog.querySelector("[data-login-form]").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const values = Object.fromEntries(new FormData(form));
     const rememberMe = form.elements.remember_me.checked;
-    const button = form.querySelector(".auth-submit");
-    button.disabled = true;
     try {
       const result = await request("/api/auth/login", {
         method: "POST",
@@ -227,16 +286,9 @@ function showLogin(gate = false) {
       acceptSession(result, rememberMe);
     } catch (error) {
       setFormError(form, error);
-    } finally {
-      button.disabled = false;
     }
   });
-  return dialog;
-}
 
-function showRegistrationStart() {
-  const dialog = mountModal(registrationStartMarkup(), { gate: authGateOpen });
-  bindTabs(dialog);
   dialog.querySelector("[data-register-form]").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -249,15 +301,13 @@ function showRegistrationStart() {
       setFormError(form, new Error("Используйте 3–24 латинских символа, цифры или _."));
       return;
     }
-    const button = form.querySelector(".auth-submit");
-    button.disabled = true;
+    const draft = {
+      email: values.email,
+      username: values.username.toLowerCase(),
+      display_name: values.display_name,
+      password: values.password,
+    };
     try {
-      const draft = {
-        email: values.email,
-        username: values.username.toLowerCase(),
-        display_name: values.display_name,
-        password: values.password,
-      };
       const result = await request("/api/auth/register/request-code", {
         method: "POST",
         body: draft,
@@ -266,28 +316,12 @@ function showRegistrationStart() {
       showRegistrationCode(result);
     } catch (error) {
       setFormError(form, error);
-    } finally {
-      button.disabled = false;
     }
   });
-}
 
-function showRegistrationCode(result = {}) {
-  if (!registrationDraft) return showRegistrationStart();
-  const dialog = mountModal(registrationCodeMarkup(), { gate: authGateOpen });
-  dialog.querySelector("[data-register-email]").textContent = registrationDraft.email;
-  dialog.querySelector("[data-register-back]").addEventListener("click", showRegistrationStart);
-  const devCode = dialog.querySelector("[data-dev-code]");
-  if (result.dev_code) {
-    devCode.hidden = false;
-    devCode.textContent = `Локальный код для разработки: ${result.dev_code}`;
-    dialog.querySelector("[name=code]").value = result.dev_code;
-  }
   dialog.querySelector("[data-register-confirm]").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const button = form.querySelector(".auth-submit");
-    button.disabled = true;
     try {
       const response = await request("/api/auth/register/confirm", {
         method: "POST",
@@ -297,22 +331,14 @@ function showRegistrationCode(result = {}) {
       acceptSession(response, true);
     } catch (error) {
       setFormError(form, error);
-    } finally {
-      button.disabled = false;
     }
   });
-}
 
-function showForgotRequest() {
-  const dialog = mountModal(forgotMarkup(), { gate: authGateOpen });
-  dialog.querySelector("[data-back-login]").addEventListener("click", () => showLogin(authGateOpen));
-  dialog.querySelector("[data-forgot-form]").addEventListener("submit", async (event) => {
+  dialog.querySelector("[data-forgot-request-form]").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const button = form.querySelector(".auth-submit");
-    button.disabled = true;
+    const email = form.elements.email.value.trim();
     try {
-      const email = form.elements.email.value.trim();
       const result = await request("/api/auth/password/request-code", {
         method: "POST",
         body: { email },
@@ -320,27 +346,12 @@ function showForgotRequest() {
       showForgotConfirm(email, result);
     } catch (error) {
       setFormError(form, error);
-    } finally {
-      button.disabled = false;
     }
   });
-}
 
-function showForgotConfirm(email, result = {}) {
-  const dialog = mountModal(forgotMarkup("confirm"), { gate: authGateOpen });
-  const form = dialog.querySelector("[data-forgot-form]");
-  form.elements.email.value = email;
-  dialog.querySelector("[data-back-login]").addEventListener("click", () => showLogin(authGateOpen));
-  const devCode = dialog.querySelector("[data-dev-code]");
-  if (result.dev_code) {
-    devCode.hidden = false;
-    devCode.textContent = `Локальный код для разработки: ${result.dev_code}`;
-    form.elements.code.value = result.dev_code;
-  }
-  form.addEventListener("submit", async (event) => {
+  dialog.querySelector("[data-forgot-confirm-form]").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const button = form.querySelector(".auth-submit");
-    button.disabled = true;
+    const form = event.currentTarget;
     try {
       await request("/api/auth/password/confirm", {
         method: "POST",
@@ -357,16 +368,56 @@ function showForgotConfirm(email, result = {}) {
       showLogin(authGateOpen);
     } catch (error) {
       setFormError(form, error);
-    } finally {
-      button.disabled = false;
     }
   });
+}
+
+function showLogin(gate = false) {
+  return showAuthView("login", gate);
+}
+
+function showRegistrationStart() {
+  return showAuthView("register");
+}
+
+function showRegistrationCode(result = {}) {
+  if (!registrationDraft) return showRegistrationStart();
+  const dialog = showAuthView("register-code");
+  dialog.querySelector("[data-register-email]").textContent = registrationDraft.email;
+  const devCode = dialog.querySelector("[data-register-dev-code]");
+  const codeInput = dialog.querySelector("[data-register-confirm] [name=code]");
+  devCode.hidden = !result.dev_code;
+  if (result.dev_code) {
+    devCode.textContent = `Локальный код для разработки: ${result.dev_code}`;
+    codeInput.value = result.dev_code;
+  } else {
+    codeInput.value = "";
+  }
+}
+
+function showForgotRequest() {
+  const dialog = showAuthView("forgot-request");
+  dialog.querySelector("[data-forgot-request-form] [name=email]").value = "";
+}
+
+function showForgotConfirm(email, result = {}) {
+  const dialog = showAuthView("forgot-confirm");
+  const form = dialog.querySelector("[data-forgot-confirm-form]");
+  form.elements.email.value = email;
+  form.elements.code.value = result.dev_code || "";
+  const devCode = dialog.querySelector("[data-forgot-dev-code]");
+  devCode.hidden = !result.dev_code;
+  if (result.dev_code) {
+    devCode.textContent = `Локальный код для разработки: ${result.dev_code}`;
+  }
 }
 
 function acceptSession(response, rememberMe) {
   saveToken(response.access_token, rememberMe);
   currentUser = response.user;
   authGateOpen = false;
+  document.body.classList.remove("auth-locked");
+  authDialog = null;
   window.PulseCore.closeModal();
   renderProfileButton();
   window.PulseCore.showToast({
@@ -418,44 +469,6 @@ function renderProfileButton() {
   button.onclick = () => openProfile();
 }
 
-function profileMarkup() {
-  return `
-    <div class="auth-modal auth-profile">
-      <p class="auth-eyebrow">АККАУНТ PULSECHAT</p>
-      <h2 class="auth-heading">Настройки профиля</h2>
-      <div class="auth-profile-tabs">
-        <button type="button" class="auth-profile-tab is-active" data-profile-tab="profile">Профиль</button>
-        <button type="button" class="auth-profile-tab" data-profile-tab="about">О платформе</button>
-        <button type="button" class="auth-profile-tab" data-profile-tab="security">Безопасность</button>
-      </div>
-      <div class="auth-profile-identity">
-        <div class="auth-avatar-preview" data-avatar-preview></div>
-        <div><strong data-user-display></strong><span data-user-handle></span><small>ID <b data-user-public-id></b></small></div>
-        <label class="auth-avatar-upload" title="Изменить аватар">Изменить фото
-          <input type="file" accept="image/jpeg,image/png,image/webp" data-avatar-file hidden>
-        </label>
-      </div>
-      <form class="auth-form auth-profile-form" data-profile-form>
-        <label class="auth-field">Отображаемое имя
-          <input name="display_name" required minlength="1" maxlength="40">
-        </label>
-        <label class="auth-field">Имя пользователя
-          <div class="auth-username"><span>@</span><input name="username" required minlength="3" maxlength="24" pattern="[A-Za-z0-9_]{3,24}"></div>
-        </label>
-        <label class="auth-field">О себе
-          <textarea name="bio" maxlength="500" rows="3" placeholder="Расскажите немного о себе"></textarea>
-        </label>
-        <p class="auth-error" data-auth-error role="alert"></p>
-        <button class="auth-submit" type="submit">Сохранить изменения <span>↗</span></button>
-      </form>
-      <div class="auth-profile-extra" data-profile-extra></div>
-      <div class="auth-profile-footer">
-        <span>Защищённое пространство PulseChat</span>
-        <button type="button" class="auth-logout" data-logout>Выйти из аккаунта</button>
-      </div>
-    </div>`;
-}
-
 function aboutMarkup() {
   return `
     <div class="auth-info-panel">
@@ -480,7 +493,7 @@ function securityMarkup() {
       <div class="auth-dev-code" data-security-dev-code hidden></div>
       <form class="auth-form" data-security-form>
         <label class="auth-field">Код из письма
-          <div class="auth-code-row"><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" placeholder="000000" required><button type="button" class="auth-secondary-button" data-request-password-code>Получить код</button></div>
+          <div class="auth-code-row"><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" placeholder="000000" required><button type="button" class="auth-secondary-button" data-request-password-code data-network-mutation>Получить код</button></div>
         </label>
         <label class="auth-field">Новый пароль
           <input name="new_password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required>
@@ -491,84 +504,45 @@ function securityMarkup() {
     </div>`;
 }
 
-function openProfile(tab = "profile") {
-  if (!currentUser) return showLogin(false);
-  const dialog = mountModal(profileMarkup(), { gate: false, maxWidth: "680px" });
-  const profileForm = dialog.querySelector("[data-profile-form]");
-  const extra = dialog.querySelector("[data-profile-extra]");
-  dialog.querySelector("[data-user-display]").textContent = currentUser.display_name;
-  dialog.querySelector("[data-user-handle]").textContent = `@${currentUser.username}`;
-  dialog.querySelector("[data-user-public-id]").textContent = `#${currentUser.public_id}`;
-  profileForm.elements.display_name.value = currentUser.display_name;
-  profileForm.elements.username.value = currentUser.username;
-  profileForm.elements.bio.value = currentUser.bio || "";
-  renderAvatarPreview(dialog.querySelector("[data-avatar-preview]"), currentUser.avatar_url);
-
-  dialog.querySelectorAll("[data-profile-tab]").forEach((button) => {
-    button.classList.toggle("is-active", button.dataset.profileTab === tab);
-    button.addEventListener("click", () => openProfile(button.dataset.profileTab));
-  });
-  dialog.querySelector("[data-logout]").addEventListener("click", logout);
-  profileForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const button = form.querySelector(".auth-submit");
-    button.disabled = true;
-    try {
-      const data = Object.fromEntries(new FormData(form));
-      const response = await request("/api/auth/profile", {
-        method: "PATCH",
-        body: {
-          display_name: data.display_name,
-          username: data.username,
-          bio: data.bio || null,
-        },
-      });
-      currentUser = response;
-      renderProfileButton();
-      window.PulseCore.showToast({ message: "Профиль сохранён.", type: "success" });
-      openProfile("profile");
-    } catch (error) {
-      setFormError(form, error);
-    } finally {
-      button.disabled = false;
-    }
-  });
-  dialog.querySelector("[data-avatar-file]").addEventListener("change", async (event) => {
-    const file = event.currentTarget.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      window.PulseCore.showToast({ message: "Размер аватара не должен превышать 5 МБ.", type: "error" });
-      event.currentTarget.value = "";
-      return;
-    }
-    if (activePreviewUrl) URL.revokeObjectURL(activePreviewUrl);
-    activePreviewUrl = URL.createObjectURL(file);
-    renderAvatarPreview(dialog.querySelector("[data-avatar-preview]"), activePreviewUrl);
-    const body = new FormData();
-    body.append("file", file);
-    try {
-      const response = await request("/api/auth/avatar", { method: "POST", body });
-      currentUser = response;
-      renderProfileButton();
-      openProfile("profile");
-      window.PulseCore.showToast({ message: "Аватар обновлён.", type: "success" });
-    } catch (error) {
-      window.PulseCore.showToast({ message: errorText(error), type: "error" });
-      renderAvatarPreview(dialog.querySelector("[data-avatar-preview]"), currentUser.avatar_url);
-    }
-  });
-
-  if (tab === "about") {
-    extra.innerHTML = aboutMarkup();
-    extra.querySelector("[data-kernel-version]").textContent =
-      document.querySelector("#app-version")?.textContent || "2.0.0";
-  } else if (tab === "security") {
-    extra.innerHTML = securityMarkup();
-    bindSecurityForm(extra);
-  } else {
-    extra.replaceChildren();
-  }
+function profileMarkup() {
+  return `
+    <div class="auth-modal auth-profile">
+      <p class="auth-eyebrow">АККАУНТ PULSECHAT</p>
+      <h2 class="auth-heading">Настройки профиля</h2>
+      <div class="auth-profile-tabs" role="tablist">
+        <button type="button" class="auth-profile-tab is-active" data-profile-tab="profile" aria-selected="true">Профиль</button>
+        <button type="button" class="auth-profile-tab" data-profile-tab="about" aria-selected="false">О платформе</button>
+        <button type="button" class="auth-profile-tab" data-profile-tab="security" aria-selected="false">Безопасность</button>
+      </div>
+      <section class="auth-profile-panel is-active" data-profile-panel="profile">
+        <div class="auth-profile-identity">
+          <div class="auth-avatar-preview" data-avatar-preview></div>
+          <div><strong data-user-display></strong><span data-user-handle></span><small>ID <b data-user-public-id></b></small></div>
+          <label class="auth-avatar-upload" title="Изменить аватар">Изменить фото
+            <input type="file" accept="image/jpeg,image/png,image/webp" data-avatar-file hidden>
+          </label>
+        </div>
+        <form class="auth-form auth-profile-form" data-profile-form>
+          <label class="auth-field">Отображаемое имя
+            <input name="display_name" required minlength="1" maxlength="40">
+          </label>
+          <label class="auth-field">Имя пользователя
+            <div class="auth-username"><span>@</span><input name="username" required minlength="3" maxlength="24" pattern="[A-Za-z0-9_]{3,24}"></div>
+          </label>
+          <label class="auth-field">О себе
+            <textarea name="bio" maxlength="500" rows="3" placeholder="Расскажите немного о себе"></textarea>
+          </label>
+          <p class="auth-error" data-auth-error role="alert"></p>
+          <button class="auth-submit" type="submit">Сохранить изменения <span>↗</span></button>
+        </form>
+      </section>
+      <section class="auth-profile-panel" data-profile-panel="about" hidden>${aboutMarkup()}</section>
+      <section class="auth-profile-panel" data-profile-panel="security" hidden>${securityMarkup()}</section>
+      <div class="auth-profile-footer">
+        <span>Защищённое пространство PulseChat</span>
+        <button type="button" class="auth-logout" data-logout data-network-mutation>Выйти из аккаунта</button>
+      </div>
+    </div>`;
 }
 
 function renderAvatarPreview(container, source) {
@@ -584,23 +558,54 @@ function renderAvatarPreview(container, source) {
   }
 }
 
-function bindSecurityForm(container) {
-  const form = container.querySelector("[data-security-form]");
-  container.querySelector("[data-request-password-code]").addEventListener("click", async () => {
+function syncProfileDialog(dialog, updateForm = false) {
+  dialog.querySelector("[data-user-display]").textContent = currentUser.display_name;
+  dialog.querySelector("[data-user-handle]").textContent = `@${currentUser.username}`;
+  dialog.querySelector("[data-user-public-id]").textContent = `#${currentUser.public_id}`;
+  if (updateForm) {
+    const form = dialog.querySelector("[data-profile-form]");
+    form.elements.display_name.value = currentUser.display_name;
+    form.elements.username.value = currentUser.username;
+    form.elements.bio.value = currentUser.bio || "";
+  }
+  renderAvatarPreview(dialog.querySelector("[data-avatar-preview]"), currentUser.avatar_url);
+  dialog.querySelector("[data-kernel-version]").textContent =
+    document.querySelector("#app-version")?.textContent || "2.0.0";
+}
+
+function setProfileTab(dialog, tabName) {
+  for (const panel of dialog.querySelectorAll("[data-profile-panel]")) {
+    const active = panel.dataset.profilePanel === tabName;
+    panel.hidden = !active;
+    panel.classList.toggle("is-active", active);
+  }
+  for (const tab of dialog.querySelectorAll("[data-profile-tab]")) {
+    const active = tab.dataset.profileTab === tabName;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+}
+
+function bindSecurityForm(dialog) {
+  const form = dialog.querySelector("[data-security-form]");
+  dialog.querySelector("[data-request-password-code]").addEventListener("click", async () => {
+    const button = dialog.querySelector("[data-request-password-code]");
     try {
       const result = await request("/api/auth/password/request-code", {
         method: "POST",
         body: {},
       });
-      const devCode = container.querySelector("[data-security-dev-code]");
+      const devCode = dialog.querySelector("[data-security-dev-code]");
+      devCode.hidden = !result.dev_code;
       if (result.dev_code) {
-        devCode.hidden = false;
         devCode.textContent = `Локальный код для разработки: ${result.dev_code}`;
         form.elements.code.value = result.dev_code;
       }
       window.PulseCore.showToast({ message: result.message, type: "info" });
     } catch (error) {
       setFormError(form, error);
+    } finally {
+      button.disabled = false;
     }
   });
   form.addEventListener("submit", async (event) => {
@@ -621,6 +626,77 @@ function bindSecurityForm(container) {
   });
 }
 
+function bindProfileDialog(dialog) {
+  dialog.querySelectorAll("[data-profile-tab]").forEach((button) => {
+    button.addEventListener("click", () => setProfileTab(dialog, button.dataset.profileTab));
+  });
+  dialog.querySelector("[data-logout]").addEventListener("click", logout);
+  dialog.querySelector("[data-profile-form]").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = Object.fromEntries(new FormData(form));
+    try {
+      const response = await request("/api/auth/profile", {
+        method: "PATCH",
+        body: {
+          display_name: data.display_name,
+          username: data.username,
+          bio: data.bio || null,
+        },
+      });
+      currentUser = response;
+      renderProfileButton();
+      syncProfileDialog(dialog, true);
+      window.PulseCore.showToast({ message: "Профиль сохранён.", type: "success" });
+    } catch (error) {
+      setFormError(form, error);
+    }
+  });
+  dialog.querySelector("[data-avatar-file]").addEventListener("change", async (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      window.PulseCore.showToast({ message: "Размер аватара не должен превышать 5 МБ.", type: "error" });
+      input.value = "";
+      return;
+    }
+    if (activePreviewUrl) URL.revokeObjectURL(activePreviewUrl);
+    activePreviewUrl = URL.createObjectURL(file);
+    renderAvatarPreview(dialog.querySelector("[data-avatar-preview]"), activePreviewUrl);
+    const body = new FormData();
+    body.append("file", file);
+    try {
+      currentUser = await request("/api/auth/avatar", { method: "POST", body });
+      renderProfileButton();
+      if (activePreviewUrl) URL.revokeObjectURL(activePreviewUrl);
+      activePreviewUrl = null;
+      syncProfileDialog(dialog);
+      window.PulseCore.showToast({ message: "Аватар обновлён.", type: "success" });
+    } catch (error) {
+      window.PulseCore.showToast({ message: errorText(error), type: "error" });
+      renderAvatarPreview(dialog.querySelector("[data-avatar-preview]"), currentUser.avatar_url);
+    } finally {
+      input.value = "";
+    }
+  });
+  bindSecurityForm(dialog);
+}
+
+function openProfile(tab = "profile") {
+  if (!currentUser) return showLogin(false);
+  const overlay = profileDialog?.closest(".modal-backdrop");
+  if (!profileDialog?.isConnected || !overlay || overlay.classList.contains("is-closing")) {
+    profileDialog = window.PulseCore.openModal(profileMarkup(), { maxWidth: "680px" });
+    bindProfileDialog(profileDialog);
+    syncProfileDialog(profileDialog, true);
+  } else {
+    syncProfileDialog(profileDialog);
+  }
+  setProfileTab(profileDialog, tab);
+  return profileDialog;
+}
+
 async function logout() {
   if (!window.confirm("Выйти из аккаунта PulseChat?")) return;
   try {
@@ -630,6 +706,8 @@ async function logout() {
   } finally {
     clearToken();
     authGateOpen = false;
+    authDialog = null;
+    profileDialog = null;
     window.PulseCore.closeModal();
     renderProfileButton();
     showLogin(true);
@@ -637,18 +715,25 @@ async function logout() {
 }
 
 async function initializeAuth() {
-  renderProfileButton();
-  const token = readToken();
-  if (token) {
-    try {
-      currentUser = await request("/api/auth/me");
-      renderProfileButton();
-      return;
-    } catch {
-      clearToken();
+  try {
+    renderProfileButton();
+    const token = readToken();
+    if (token) {
+      try {
+        currentUser = await request("/api/auth/me");
+        renderProfileButton();
+        document.body.classList.remove("auth-locked");
+        return;
+      } catch {
+        clearToken();
+      }
     }
+    document.body.classList.add("auth-locked");
+    showLogin(true);
+  } finally {
+    document.documentElement.classList.remove("pre-auth-lock");
+    document.body.classList.remove("app-initializing");
   }
-  showLogin(true);
 }
 
 if (document.readyState === "loading") {

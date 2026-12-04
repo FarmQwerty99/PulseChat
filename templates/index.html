@@ -4,11 +4,25 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#0d0f14">
+    <script>
+      try {
+        if (
+          !(
+            localStorage.getItem("pulsechat_access_token") ||
+            sessionStorage.getItem("pulsechat_access_token")
+          )
+        ) {
+          document.documentElement.classList.add("pre-auth-lock");
+        }
+      } catch {
+        document.documentElement.classList.add("pre-auth-lock");
+      }
+    </script>
     <title>{{ app_name }}</title>
     <link rel="stylesheet" href="/static/css/core.css">
     <script type="module" src="/static/js/core.js"></script>
   </head>
-  <body>
+  <body class="app-initializing auth-locked">
     <div class="app-shell">
       <header class="topbar">
         <a class="brand" href="/" aria-label="{{ app_name }}">
@@ -77,8 +91,8 @@
           <div class="conversation-bottom"><span>Надёжное ядро для вашей команды</span><span>v<span id="app-version">—</span></span></div>
         </section>
       </main>
-      <div data-slot="modals-root" id="modals-root"></div>
-      <div data-slot="toast-container" id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
     </div>
+    <div data-slot="modals-root" id="modals-root"></div>
+    <div data-slot="toast-container" id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
   </body>
 </html>

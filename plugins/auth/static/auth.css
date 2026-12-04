@@ -26,7 +26,7 @@
 .auth-back { margin-bottom: 16px; color: #a5a9b6; }
 .auth-submit { display: flex; align-items: center; justify-content: center; gap: 11px; min-height: 42px; padding: 10px 14px; border: 1px solid #8172da; border-radius: 8px; background: linear-gradient(135deg, #8b78ed, #6956ca); box-shadow: 0 5px 22px #7865dc30; color: white; cursor: pointer; font-size: 11px; font-weight: 700; transition: transform .2s cubic-bezier(.16, 1, .3, 1), opacity .2s; }
 .auth-submit:hover { transform: translateY(-1px); }
-.auth-submit:disabled { cursor: wait; opacity: .65; transform: none; }
+.auth-submit:disabled { opacity: .65; transform: none; }
 .auth-submit span { font-size: 14px; }
 .auth-error { min-height: 0; margin: 0; color: #ff9aab; font-size: 10px; line-height: 1.5; }
 .auth-error:empty { display: none; }
