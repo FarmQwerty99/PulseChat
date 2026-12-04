@@ -322,20 +322,16 @@ class AuthService:
             self.kernel.settings.smtp_host and self.kernel.settings.smtp_user
         )
         if smtp_configured:
-            await self._send_email_code(email, code, subject)
-        elif self.kernel.settings.env == "local":
-            dev_code = code
-            logger.warning(
-                "LOCAL EMAIL VERIFICATION CODE for %s: %s",
-                email,
-                code,
-                extra={"module_context": "auth"},
-            )
+                await self._send_email_code(email, code, subject)
         else:
-            raise HTTPException(
-                status_code=503,
-                detail="Отправка почты не настроена.",
-            )
+                dev_code = code
+                logger.warning(
+                    "EMAIL VERIFICATION CODE (SMTP disabled) for %s: %s",
+                    email,
+                    code,
+                    extra={"module_context": "auth"},
+                )
+        
         await self.session.commit()
         return {
             "ok": True,
@@ -343,17 +339,12 @@ class AuthService:
             "dev_code": dev_code,
         }
 
-    async def _send_email_code(self, email: str, code: str, subject: str) -> None:
+    async def _send_email_code(self, email: str, code: str, subject: str) -> bool:
         smtp_host = self.kernel.settings.smtp_host
         smtp_user = self.kernel.settings.smtp_user
         if not smtp_host or not smtp_user:
-            raise HTTPException(status_code=503, detail="SMTP не настроен.")
-        smtp_password = (
-            self.kernel.settings.smtp_password.get_secret_value()
-            if self.kernel.settings.smtp_password
-            else None
-        )
-        smtp_port = self.kernel.settings.smtp_port
+            logger.warning("SMTP не настроен. Код для %s: %s", email, code)
+            return False  # сигнал роутеру отдать dev_code в JSON, чтобы UI подставил/показал его
 
         def send() -> None:
             message = EmailMessage()
