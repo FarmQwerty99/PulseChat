@@ -43,6 +43,10 @@ class User(Base):
         server_default=false(),
     )
     ban_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    banned_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utc_now,

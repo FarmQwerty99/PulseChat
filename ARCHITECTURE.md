@@ -26,7 +26,7 @@ models/
   user.py           Users, verification codes, and revoked tokens
   social.py         Friend requests and user blocks
   chat.py           Chats, memberships, and messages
-  moderation.py     Reports and audit trail
+  moderation.py     Reports, evidence snapshots, and audit trail
 alembic/
   env.py            Async migration environment
   versions/         Versioned schema revisions
@@ -37,6 +37,11 @@ plugins/
     static/
       plugin.js      Optional browser ES module
       plugin.css     Optional plugin stylesheet
+plugins/admin/
+  plugin.py          RBAC registration, initial-admin bootstrap, and ban expiry
+  router.py          Authenticated reports and moderator/admin API
+  service.py         Report review, user moderation, and audit operations
+  static/            Report dialog and responsive administration panel
 templates/
   index.html         Core application shell and stable UI slots
 static/
@@ -109,7 +114,7 @@ changes.
 
 | Table | Purpose and key fields |
 | --- | --- |
-| `users` | Public ID, lowercase unique username, display/email/password data, role, ban state, last-seen and creation timestamps |
+| `users` | Public ID, lowercase unique username, display/email/password data, role, ban state and expiry, last-seen and creation timestamps |
 | `email_verifications` | Indexed email, six-digit code, registration/reset purpose, expiry and used state |
 | `revoked_tokens` | Unique indexed token JTI and expiry for logout revocation |
 | `friendships` | Requester/addressee user FKs, pending/accepted/declined status, unique directed pair and timestamps |
@@ -117,7 +122,7 @@ changes.
 | `chats` | Direct/group/AI-personal type, optional title/avatar/owner and timestamps |
 | `chat_members` | Chat/user membership, owner/admin/member role, join time and optional last-read message FK |
 | `messages` | Chat/sender FKs, sender and message types, text/media/reply metadata, deletion flags and timestamps |
-| `moderation_reports` | Reporter/target/chat/message FKs, reason, resolution status/actor and creation time |
+| `moderation_reports` | Reporter/target and optional chat/message FKs, reason/details, immutable message snapshot, status/resolution actor and creation time |
 | `audit_logs` | Actor FK, action key, JSON target details and creation timestamp |
 
 ## Creating a plugin
@@ -198,6 +203,7 @@ and `PulseCore.connectWebSocket(...)` for shared browser services.
 | Чаты | `plugins/chat/` | Личные переписки, история, статусы, редактирование и удаление сообщений, WebSocket-доставка |
 | Персональный ИИ | `plugins/ai_bot/` | Изолированный Gemini-ассистент для каждого пользователя и потоковая генерация ответов |
 | Медиа | `plugins/media/` | Загрузка медиа, голосовые сообщения, встроенные стикеры и просмотрщик изображений |
+| Модерация и администрирование | `plugins/admin/` | Жалобы, RBAC-панель, блокировки пользователей и аудит |
 
 ### Auth plugin
 
@@ -345,3 +351,74 @@ are sent through the chat plugin, which includes `message_type` and `media_url`
 in `before_message_send` hook context and persists them in the existing
 `messages.msg_type` and `messages.media_url` columns. No core changes or schema
 migrations are required.
+
+### Admin plugin
+
+`plugins/admin/` mounts its administration API at `/api/admin` and the
+authenticated report-creation endpoint at `/api/reports`. It registers
+`reports.create` for authenticated user roles, `reports.review`, `users.ban`,
+and `audit.read` for moderators and admins, and `users.role` for admins.
+`superadmin` inherits the registry's built-in permission bypass. The first
+account with the configured `ADMIN_EMAIL` is promoted when no admin exists;
+when that setting is absent, user ID `1` is used. The plugin also retries this
+bootstrap after `user.registered`.
+
+| Endpoint | Permission | Purpose |
+| --- | --- | --- |
+| `POST /api/reports` | `reports.create` | Report a user or a message with a durable evidence snapshot |
+| `GET /api/admin/overview` | `reports.review` | User, online, pending-report, and ban counts |
+| `GET /api/admin/reports?status=pending\|resolved\|dismissed` | `reports.review` | Review reports and evidence |
+| `POST /api/admin/reports/{id}/resolve` | `reports.review` | Dismiss, delete a reported message, or ban the reported user |
+| `GET /api/admin/users?q=...` | `users.ban` | Search accounts by username, email, or public ID |
+| `POST /api/admin/users/{id}/ban` | `users.ban` | Apply a 24-hour, seven-day, or permanent ban |
+| `POST /api/admin/users/{id}/unban` | `users.ban` | Remove a ban |
+| `PATCH /api/admin/users/{id}/role` | `users.role` | Change a user's role |
+| `GET /api/admin/audit?limit=50` | `audit.read` | Read recent moderation actions |
+
+Ban actions close all active WebSocket connections for the target account.
+The existing auth dependency rejects subsequent HTTP requests for banned
+accounts and includes the ban reason. Expiring bans are cleared by the plugin's
+short-interval maintenance task. Every report decision, ban, unban, and role
+change is written to `audit_logs`. The admin browser entrypoints add a report
+action to other users' messages and a responsive four-tab moderation panel.
+The report list returns the newest 200 records for the selected status, with an
+untruncated status total for the overview and navigation badge.
+
+This plugin adds `users.banned_until`, `moderation_reports.details`, and
+`moderation_reports.message_snapshot`, and makes `moderation_reports.chat_id`
+nullable for user-only reports. Existing `open` reports are migrated to
+`pending`. Apply the migration before starting an existing database:
+
+```shell
+alembic upgrade head
+```
+
+### Running PulseChat
+
+For local development, create a private `.env` file in the project root and
+set `ENV=local`. `DATABASE_URL`, `REDIS_URL`, SMTP, and Supabase settings are
+optional; without `DATABASE_URL`, the app uses `local_pulse.db`. To bootstrap
+the server owner by email, set `ADMIN_EMAIL` before first startup or account
+registration. Install dependencies and start the development server:
+
+```shell
+python -m venv .venv
+python -m pip install -r requirements.txt
+alembic upgrade head
+python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+```
+
+For production, configure a strong `SECRET_KEY`, `ENV=production`, a
+PostgreSQL `DATABASE_URL`, and external Redis; configure Supabase and SMTP if
+those services are used. Do not commit `.env` or production credentials.
+Apply migrations as a deployment step, then run behind a TLS-terminating
+reverse proxy:
+
+```shell
+alembic upgrade head
+python -m uvicorn main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers
+```
+
+Use one application worker with the current in-process WebSocket manager and
+scheduler. Multi-worker deployment requires shared WebSocket fan-out and
+coordinated background-task execution.
