@@ -215,7 +215,9 @@ function emptyState(message, icon = "✦") {
 
 function userActions(user) {
   const actions = [];
-  if (user.relationship === "none") {
+  if (user.relationship === "friends") {
+    actions.push({ action: "open-chat", label: "Написать" });
+  } else if (user.relationship === "none") {
     actions.push({ action: "request", label: "Добавить в друзья" });
   } else if (user.relationship === "outgoing_request") {
     actions.push({ action: "noop", label: "Запрос отправлен", disabled: true });
@@ -307,7 +309,10 @@ function renderFriends(root, data) {
   for (const user of data.friends) {
     list.append(
       userCard(user, {
-        actions: [{ action: "remove-friend", label: "Удалить", kind: "danger" }],
+        actions: [
+          { action: "open-chat", label: "Написать" },
+          { action: "remove-friend", label: "Удалить", kind: "danger" },
+        ],
       }),
     );
   }
@@ -382,6 +387,14 @@ async function handleAction(button) {
   if (action === "open-requests") {
     setActiveTab("requests");
     await loadCurrentTab();
+    return;
+  }
+  if (action === "open-chat") {
+    if (!window.PulseChat?.openDirectChat) {
+      throw new Error("Модуль чатов ещё загружается. Попробуйте снова.");
+    }
+    await window.PulseChat.openDirectChat(userId);
+    window.PulseCore.closeModal();
     return;
   }
 

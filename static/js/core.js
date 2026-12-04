@@ -451,7 +451,7 @@ class SystemKernelClient {
     window.setTimeout(() => overlay.remove(), 220);
   }
 
-  async apiFetch(input, init = {}) {
+async apiFetch(input, init = {}) {
     const activeElement = document.activeElement;
     const button =
       this.currentClickButton instanceof HTMLButtonElement &&
@@ -463,7 +463,12 @@ class SystemKernelClient {
     if (button) this.beginButtonRequest(button);
     try {
       const response = await fetch(input, init);
-      if (response.status === 503) {
+      const url = typeof input === "string" ? input : input?.url || "";
+      if (response.status === 401 && !url.includes("/api/auth/login") && !url.includes("/api/auth/register")) {
+        localStorage.removeItem("pulse_token");
+        localStorage.removeItem("access_token");
+        window.dispatchEvent(new CustomEvent("pulse:unauthorized"));
+      } else if (response.status === 503) {
         let payload = {};
         try {
           payload = await response.clone().json();

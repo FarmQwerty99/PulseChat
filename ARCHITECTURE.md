@@ -195,6 +195,8 @@ and `PulseCore.connectWebSocket(...)` for shared browser services.
 | --- | --- | --- |
 | Авторизация и профиль | `plugins/auth/` | Регистрация и вход по email/паролю, JWT-сессии с отзывом токенов, профили, аватары и восстановление пароля |
 | Друзья и контакты | `plugins/social/` | Поиск пользователей, заявки и список друзей, WebSocket-уведомления и черный список |
+| Чаты | `plugins/chat/` | Личные переписки, история, статусы, редактирование и удаление сообщений, WebSocket-доставка |
+| Персональный ИИ | `plugins/ai_bot/` | Изолированный Gemini-ассистент для каждого пользователя и потоковая генерация ответов |
 
 ### Auth plugin
 
@@ -265,3 +267,54 @@ actionable WebSocket toasts. The existing kernel discovers only `plugin.js` and
 `social.js` and `social.css`. `setup()` serves those assets from the plugin's
 static directory at `/plugins/social/static/`; no core or `main.py` changes are
 needed.
+
+### Chat plugin
+
+`plugins/chat/` mounts its router at `/api/chat` and serves its browser module
+through the standard `plugin.js` / `plugin.css` asset entrypoints. Authenticated
+HTTP and WebSocket requests reuse `get_current_user` and
+`get_current_user_ws`. The plugin does not add database tables; it uses
+`chats`, `chat_members`, and `messages`.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/chat/list` | List a user's chats, pinning their owned AI chat first and sorting other chats by latest visible message |
+| `POST /api/chat/direct/{target_user_id}` | Find or create a direct chat with another user |
+| `GET /api/chat/{chat_id}/messages` | Return a page of messages visible to the current user, with reply excerpts |
+| `POST /api/chat/{chat_id}/messages` | Run `before_message_send`, persist a text message, fan out over WebSocket, and publish `message.created` |
+| `PATCH /api/chat/messages/{message_id}` | Edit the author's text message |
+| `DELETE /api/chat/messages/{message_id}?scope=me\|all` | Hide a message for the current user or delete the author's message for all participants |
+| `WS /api/chat/ws?token=<JWT>` | Receive chat changes; send `chat.typing` and `chat.message.send` events |
+
+WebSocket server events include `chat.message.new`, `chat.message.edited`,
+`chat.message.deleted`, `chat.typing`, and `chat.error`. Typing state is stored
+in the shared cache for three seconds and relayed to the other chat members.
+Message creation is published on EventBus as `message.created` after the
+database transaction commits; the AI plugin subscribes to this event. Direct
+message sends pass participant IDs and `chat_id` to the hook pipeline so the
+social plugin can enforce its block list.
+
+The browser plugin renders chat list entries and conversations in the
+`chat-list-container` and `main-workspace` slots. It supports optimistic sends,
+reply excerpts, edits, deletion scopes, typing indicators, and paginated
+history. Social friend cards call `window.PulseChat.openDirectChat(userId)` to
+open their direct chat.
+
+### AI bot plugin
+
+`plugins/ai_bot/` mounts its history endpoint at `/api/ai/clear-history` and
+subscribes to `user.registered`, `ai.ensure_chat`, and `message.created`.
+Registration and the chat-list compatibility check create an owned
+`ai_personal` chat, its sole `ChatMember`, and the welcome message. The AI
+plugin verifies `Chat.owner_id` and the single-member invariant before reading
+history or generating a reply; Gemini context is limited to the last 15
+messages from that chat only.
+
+After a user message commits, `message.created` schedules a background Gemini
+stream using `google-genai` and `gemini-2.5-flash`. Clients receive
+`ai.stream.start`, `ai.stream.chunk`, and `ai.stream.end`; the complete
+assistant response is saved as a `sender_type="ai"` message. If
+`GEMINI_API_KEY` is absent or generation fails, the plugin returns a
+user-facing fallback rather than disrupting chat delivery. `POST
+/api/ai/clear-history` removes only the authenticated user's personal AI chat
+messages and broadcasts `ai.history.cleared`.
