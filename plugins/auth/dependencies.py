@@ -20,6 +20,22 @@ USER_CACHE_TTL_SECONDS = 30
 REVOKED_CHECK_TTL_SECONDS = 45
 
 
+def _serialize_user(user: User) -> dict[str, Any]:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "username": user.username,
+        "display_name": user.display_name,
+        "avatar_url": user.avatar_url,
+        "bio": user.bio,
+        "global_role": user.global_role,
+        "is_banned": user.is_banned,
+        "ban_reason": user.ban_reason,
+        "last_seen_at": user.last_seen_at.isoformat() if user.last_seen_at else None,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+    }
+
+
 async def _deserialize_user(data: dict[str, Any], session: AsyncSession) -> User:
     last_seen = (
         datetime.fromisoformat(data["last_seen_at"])
@@ -46,47 +62,6 @@ async def _deserialize_user(data: dict[str, Any], session: AsyncSession) -> User
     )
     return await session.merge(user, load=False)
 
-def _serialize_user(user: User) -> dict[str, Any]:
-    return {
-        "id": user.id,
-        "email": user.email,
-        "username": user.username,
-        "display_name": user.display_name,
-        "avatar_url": user.avatar_url,
-        "bio": user.bio,
-        "global_role": user.global_role,
-        "is_banned": user.is_banned,
-        "ban_reason": user.ban_reason,
-        "last_seen_at": user.last_seen_at.isoformat() if user.last_seen_at else None,
-        "created_at": user.created_at.isoformat() if user.created_at else None,
-    }
-
-
-def _deserialize_user(data: dict[str, Any], session: AsyncSession) -> User:
-    last_seen = (
-        datetime.fromisoformat(data["last_seen_at"])
-        if data.get("last_seen_at")
-        else None
-    )
-    created = (
-        datetime.fromisoformat(data["created_at"])
-        if data.get("created_at")
-        else None
-    )
-    user = User(
-        id=data["id"],
-        email=data["email"],
-        username=data["username"],
-        display_name=data["display_name"],
-        avatar_url=data.get("avatar_url"),
-        bio=data.get("bio"),
-        global_role=data.get("global_role", "user"),
-        is_banned=bool(data.get("is_banned", False)),
-        ban_reason=data.get("ban_reason"),
-        last_seen_at=last_seen,
-        created_at=created,
-    )
-    return session.merge(user, load=False)
 
 async def _resolve_user(
     token: str,
@@ -111,8 +86,6 @@ async def _resolve_user(
 
     token_id = claims.get("jti")
     subject = claims.get("sub")
-    if isinstance(cached_user, dict):
-        user = await _deserialize_user(cached_user, session)
     if not isinstance(token_id, str) or not isinstance(subject, str) or not subject.isdigit():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -148,7 +121,7 @@ async def _resolve_user(
     user_cache_key = f"auth:user:{user_id}"
     cached_user = await cache.get(user_cache_key)
     if isinstance(cached_user, dict):
-        user = _deserialize_user(cached_user, session)
+        user = await _deserialize_user(cached_user, session)
     else:
         user = await session.get(User, user_id)
         if user is None:
