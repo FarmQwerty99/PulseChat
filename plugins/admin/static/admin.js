@@ -22,6 +22,7 @@ let adminRefreshTimer = null;
 let userSearchTimer = null;
 let userSearchSequence = 0;
 let messageObserver = null;
+let currentUserToken = null;
 
 function readToken() {
   try {
@@ -118,26 +119,64 @@ function setModeratorVisibility(visible) {
 }
 
 async function refreshAuthorization() {
-  if (!readToken()) {
+  const token = readToken();
+  if (!token) {
     currentUser = null;
+    currentUserToken = null;
     setModeratorVisibility(false);
     if (adminDialog) closeDialog(adminDialog);
     return;
   }
+
+  if (currentUserToken !== token) {
+    currentUser = null;
+    currentUserToken = null;
+    setModeratorVisibility(false);
+    if (adminDialog) closeDialog(adminDialog);
+  } else if (currentUser) {
+    const visible = ADMIN_ROLES.has(currentUser.global_role);
+    setModeratorVisibility(visible);
+    if (visible) {
+      refreshReportBadge().catch((error) => {
+        if ([401, 403].includes(error.status) && readToken() === token) {
+          currentUser = null;
+          setModeratorVisibility(false);
+          if (adminDialog) closeDialog(adminDialog);
+        } else {
+          console.error("Unable to refresh the pending report count", error);
+        }
+      });
+    } else if (adminDialog) {
+      closeDialog(adminDialog);
+    }
+    return;
+  } else if (currentUserToken === token) {
+    return;
+  }
+
   try {
     const user = await api("/api/auth/me");
+    if (readToken() !== token) return;
     currentUser = user;
+    currentUserToken = token;
     const visible = ADMIN_ROLES.has(user.global_role);
     setModeratorVisibility(visible);
     if (visible) {
       refreshReportBadge().catch((error) => {
-        console.error("Unable to refresh the pending report count", error);
+        if ([401, 403].includes(error.status) && readToken() === token) {
+          currentUser = null;
+          setModeratorVisibility(false);
+          if (adminDialog) closeDialog(adminDialog);
+        } else {
+          console.error("Unable to refresh the pending report count", error);
+        }
       });
     }
     else if (adminDialog) closeDialog(adminDialog);
   } catch (error) {
     if ([401, 403].includes(error.status)) {
       currentUser = null;
+      currentUserToken = token;
       setModeratorVisibility(false);
       if (adminDialog) closeDialog(adminDialog);
     } else {
@@ -529,7 +568,7 @@ function initialize() {
     refreshAuthorization().catch((error) => {
       console.error("Unable to refresh the moderation role", error);
     });
-  }, 5000);
+  }, 60000);
 }
 
 if (document.readyState === "loading") {

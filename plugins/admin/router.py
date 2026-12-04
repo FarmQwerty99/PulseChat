@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.cache import SafeCache
 from core.context import KernelContext
 from core.database import get_db
 from models import User
@@ -26,6 +27,13 @@ from plugins.auth.dependencies import get_current_user
 
 router = APIRouter()
 reports_router = APIRouter()
+REPORT_CACHE_TTL_SECONDS = 30
+REPORT_STATUSES: tuple[ReportStatus, ...] = ("pending", "resolved", "dismissed")
+
+
+async def _invalidate_report_cache(cache: SafeCache) -> None:
+    for report_status in REPORT_STATUSES:
+        await cache.delete(f"admin:reports:v1:{report_status}")
 
 
 def _service(request: Request, session: AsyncSession) -> AdminService:
@@ -60,6 +68,7 @@ async def create_report(
     session: AsyncSession = Depends(get_db),
 ) -> ReportCreated:
     report = await _service(request, session).create_report(user, payload)
+    await _invalidate_report_cache(request.app.state.kernel.cache)
     return ReportCreated(
         id=report.id,
         status="pending",
@@ -83,8 +92,20 @@ async def list_reports(
     status: ReportStatus = Query(default="pending"),
     session: AsyncSession = Depends(get_db),
 ) -> ReportList:
+    cache = request.app.state.kernel.cache
+    cache_key = f"admin:reports:v1:{status}"
+    cached = await cache.get(cache_key)
+    if isinstance(cached, dict):
+        return ReportList.model_validate(cached)
+
     reports, total = await _service(request, session).reports(status)
-    return ReportList(reports=reports, total=total)
+    response = ReportList(reports=reports, total=total)
+    await cache.set(
+        cache_key,
+        response.model_dump(mode="json"),
+        ttl=REPORT_CACHE_TTL_SECONDS,
+    )
+    return response
 
 
 @router.post("/reports/{report_id}/resolve")
@@ -101,7 +122,9 @@ async def resolve_report(
         "users.ban",
     ):
         raise HTTPException(status_code=403, detail="Недостаточно прав для блокировки.")
-    return await _service(request, session).resolve_report(report_id, user, payload)
+    result = await _service(request, session).resolve_report(report_id, user, payload)
+    await _invalidate_report_cache(request.app.state.kernel.cache)
+    return result
 
 
 @router.get("/users", response_model=UserList)

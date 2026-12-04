@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +19,7 @@ from plugins.chat.schemas import (
 )
 
 DELETED_MESSAGE_TEXT = "Это сообщение удалено."
+CHAT_LIST_CACHE_TTL_SECONDS = 20
 
 
 def _utc_datetime(value: datetime) -> datetime:
@@ -53,6 +55,25 @@ class ChatService:
         self.session = session
         self.user = user
 
+    @staticmethod
+    def _chat_list_cache_key(user_id: int) -> str:
+        return f"chat:list:v1:{user_id}"
+
+    async def _cache_chat_list(
+        self,
+        chats: list[ChatListItem],
+    ) -> list[ChatListItem]:
+        await self.kernel.cache.set(
+            self._chat_list_cache_key(self.user.id),
+            [chat.model_dump(mode="json") for chat in chats],
+            ttl=CHAT_LIST_CACHE_TTL_SECONDS,
+        )
+        return chats
+
+    async def _invalidate_chat_lists(self, user_ids: Iterable[int]) -> None:
+        for user_id in set(user_ids):
+            await self.kernel.cache.delete(self._chat_list_cache_key(user_id))
+
     async def get_chat(self, chat_id: int) -> Chat:
         chat = await self.session.get(Chat, chat_id)
         if chat is None:
@@ -85,6 +106,14 @@ class ChatService:
             "ai.ensure_chat",
             {"user_id": self.user.id},
         )
+        cache_key = self._chat_list_cache_key(self.user.id)
+        cached = await self.kernel.cache.get(cache_key)
+        if isinstance(cached, list):
+            try:
+                return [ChatListItem.model_validate(item) for item in cached]
+            except ValidationError:
+                await self.kernel.cache.delete(cache_key)
+
         memberships = list(
             (
                 await self.session.scalars(
@@ -96,7 +125,7 @@ class ChatService:
         )
         chat_ids = list(dict.fromkeys(member.chat_id for member in memberships))
         if not chat_ids:
-            return []
+            return await self._cache_chat_list([])
         chats = list(
             (
                 await self.session.scalars(
@@ -111,7 +140,7 @@ class ChatService:
         ]
         chat_ids = [chat.id for chat in chats]
         if not chat_ids:
-            return []
+            return await self._cache_chat_list([])
         users_by_id = await self._chat_users(chats)
         messages = list(
             (
@@ -176,7 +205,7 @@ class ChatService:
                 item.id,
             )
         )
-        return items
+        return await self._cache_chat_list(items)
 
     async def _chat_users(self, chats: list[Chat]) -> dict[int, User]:
         direct_chat_ids = [chat.id for chat in chats if chat.type == "direct"]
@@ -246,6 +275,7 @@ class ChatService:
             )
             await self.session.commit()
             await self.session.refresh(existing)
+            await self._invalidate_chat_lists((self.user.id, target_user_id))
         online = await self.kernel.cache.exists(f"online:user:{target.id}")
         return ChatListItem(
             id=existing.id,
@@ -373,6 +403,7 @@ class ChatService:
         await self.session.refresh(message)
         response = await self.serialize_message(message, reply=reply)
         recipients = await self.participant_ids(chat)
+        await self._invalidate_chat_lists(recipients)
         event = {"type": "chat.message.new", "message": response.model_dump(mode="json")}
         await self.kernel.ws_manager.send_to_many(recipients, event)
         await self.kernel.event_bus.emit(
@@ -401,8 +432,11 @@ class ChatService:
         await self.session.commit()
         await self.session.refresh(message)
         response = await self.serialize_message(message)
+        chat = await self.get_chat(message.chat_id)
+        recipients = await self.participant_ids(chat)
+        await self._invalidate_chat_lists(recipients)
         await self.kernel.ws_manager.send_to_many(
-            await self.participant_ids(await self.get_chat(message.chat_id)),
+            recipients,
             {"type": "chat.message.edited", "message": response.model_dump(mode="json")},
         )
         return response
@@ -419,6 +453,7 @@ class ChatService:
                 deleted_for.append(self.user.id)
                 message.deleted_for_users = deleted_for
                 await self.session.commit()
+            await self._invalidate_chat_lists((self.user.id,))
             return {"ok": True, "scope": "me", "message_id": message.id}
         if message.sender_id != self.user.id:
             raise HTTPException(
@@ -430,8 +465,10 @@ class ChatService:
         message.media_url = None
         await self.session.commit()
         chat = await self.get_chat(message.chat_id)
+        recipients = await self.participant_ids(chat)
+        await self._invalidate_chat_lists(recipients)
         await self.kernel.ws_manager.send_to_many(
-            await self.participant_ids(chat),
+            recipients,
             {
                 "type": "chat.message.deleted",
                 "scope": "all",
