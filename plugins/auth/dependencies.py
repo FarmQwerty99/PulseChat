@@ -20,44 +20,26 @@ REVOKED_CHECK_TTL_SECONDS = 45
 
 
 def _serialize_user(user: User) -> dict[str, Any]:
-    return {
-        "id": user.id,
-        "email": user.email,
-        "username": user.username,
-        "display_name": user.display_name,
-        "avatar_url": user.avatar_url,
-        "bio": user.bio,
-        "global_role": user.global_role,
-        "is_banned": user.is_banned,
-        "ban_reason": user.ban_reason,
-        "last_seen_at": user.last_seen_at.isoformat() if user.last_seen_at else None,
-        "created_at": user.created_at.isoformat() if user.created_at else None,
-    }
+    data: dict[str, Any] = {}
+    for col in User.__table__.columns:
+        val = getattr(user, col.name)
+        if isinstance(val, datetime):
+            data[col.name] = val.isoformat()
+        else:
+            data[col.name] = val
+    return data
+
 
 def _deserialize_user(data: dict[str, Any]) -> User:
-    last_seen = (
-        datetime.fromisoformat(data["last_seen_at"])
-        if data.get("last_seen_at")
-        else None
-    )
-    created = (
-        datetime.fromisoformat(data["created_at"])
-        if data.get("created_at")
-        else None
-    )
-    return User(
-        id=data["id"],
-        email=data["email"],
-        username=data["username"],
-        display_name=data["display_name"],
-        avatar_url=data.get("avatar_url"),
-        bio=data.get("bio"),
-        global_role=data.get("global_role", "user"),
-        is_banned=bool(data.get("is_banned", False)),
-        ban_reason=data.get("ban_reason"),
-        last_seen_at=last_seen,
-        created_at=created,
-    )
+    kwargs: dict[str, Any] = {}
+    for col in User.__table__.columns:
+        if col.name not in data:
+            continue
+        val = data[col.name]
+        if val is not None and isinstance(val, str) and "DateTime" in type(col.type).__name__:
+            val = datetime.fromisoformat(val)
+        kwargs[col.name] = val
+    return User(**kwargs)
 async def _resolve_user(
     token: str,
     session: AsyncSession,
@@ -113,7 +95,7 @@ async def _resolve_user(
         await cache.set(revoked_ok_key, True, ttl=REVOKED_CHECK_TTL_SECONDS)
 
     user_id = int(subject)
-    user_cache_key = f"auth:user:{user_id}"
+    user_cache_key = f"auth:user:v2:{user_id}"
     cached_user = await cache.get(user_cache_key)
     if isinstance(cached_user, dict):
         user = _deserialize_user(cached_user)
