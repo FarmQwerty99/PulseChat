@@ -19,6 +19,33 @@ ONLINE_TTL_SECONDS = 35
 USER_CACHE_TTL_SECONDS = 30
 REVOKED_CHECK_TTL_SECONDS = 45
 
+
+async def _deserialize_user(data: dict[str, Any], session: AsyncSession) -> User:
+    last_seen = (
+        datetime.fromisoformat(data["last_seen_at"])
+        if data.get("last_seen_at")
+        else None
+    )
+    created = (
+        datetime.fromisoformat(data["created_at"])
+        if data.get("created_at")
+        else None
+    )
+    user = User(
+        id=data["id"],
+        email=data["email"],
+        username=data["username"],
+        display_name=data["display_name"],
+        avatar_url=data.get("avatar_url"),
+        bio=data.get("bio"),
+        global_role=data.get("global_role", "user"),
+        is_banned=bool(data.get("is_banned", False)),
+        ban_reason=data.get("ban_reason"),
+        last_seen_at=last_seen,
+        created_at=created,
+    )
+    return await session.merge(user, load=False)
+
 def _serialize_user(user: User) -> dict[str, Any]:
     return {
         "id": user.id,
@@ -84,6 +111,8 @@ async def _resolve_user(
 
     token_id = claims.get("jti")
     subject = claims.get("sub")
+    if isinstance(cached_user, dict):
+        user = await _deserialize_user(cached_user, session)
     if not isinstance(token_id, str) or not isinstance(subject, str) or not subject.isdigit():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
