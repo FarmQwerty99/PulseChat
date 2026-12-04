@@ -6,9 +6,8 @@ from typing import Any
 import jwt
 from fastapi import Depends, HTTPException, Request, WebSocket, WebSocketException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
+from sqlalchemy import select, update
 from core.database import get_db
 from models import RevokedToken, User
 from models.base import utc_now
@@ -35,8 +34,7 @@ def _serialize_user(user: User) -> dict[str, Any]:
         "created_at": user.created_at.isoformat() if user.created_at else None,
     }
 
-
-async def _deserialize_user(data: dict[str, Any], session: AsyncSession) -> User:
+def _deserialize_user(data: dict[str, Any]) -> User:
     last_seen = (
         datetime.fromisoformat(data["last_seen_at"])
         if data.get("last_seen_at")
@@ -47,7 +45,7 @@ async def _deserialize_user(data: dict[str, Any], session: AsyncSession) -> User
         if data.get("created_at")
         else None
     )
-    user = User(
+    return User(
         id=data["id"],
         email=data["email"],
         username=data["username"],
@@ -60,9 +58,6 @@ async def _deserialize_user(data: dict[str, Any], session: AsyncSession) -> User
         last_seen_at=last_seen,
         created_at=created,
     )
-    return await session.merge(user, load=False)
-
-
 async def _resolve_user(
     token: str,
     session: AsyncSession,
@@ -121,7 +116,7 @@ async def _resolve_user(
     user_cache_key = f"auth:user:{user_id}"
     cached_user = await cache.get(user_cache_key)
     if isinstance(cached_user, dict):
-        user = await _deserialize_user(cached_user, session)
+        user = _deserialize_user(cached_user)
     else:
         user = await session.get(User, user_id)
         if user is None:
@@ -141,8 +136,12 @@ async def _resolve_user(
     await cache.set(f"online:user:{user.id}", True, ttl=ONLINE_TTL_SECONDS)
     last_seen_key = f"auth:last-seen:{user.id}"
     if not await cache.exists(last_seen_key):
-        user.last_seen_at = utc_now()
+        now = utc_now()
+        await session.execute(
+            update(User).where(User.id == user.id).values(last_seen_at=now)
+        )
         await session.commit()
+        user.last_seen_at = now
         await cache.set(user_cache_key, _serialize_user(user), ttl=USER_CACHE_TTL_SECONDS)
         await cache.set(last_seen_key, True, ttl=LAST_SEEN_TTL_SECONDS)
 

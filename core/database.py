@@ -66,10 +66,21 @@ _connect_args: dict[str, Any] = (
     {"statement_cache_size": 0} if IS_POSTGRESQL else {}
 )
 
+_engine_kwargs: dict[str, Any] = (
+    {
+        "pool_size": 5,
+        "max_overflow": 10,
+        "pool_recycle": 300,
+        "pool_pre_ping": False,
+    }
+    if IS_POSTGRESQL
+    else {}
+)
+
 engine: AsyncEngine = create_async_engine(
     DATABASE_URL,
     connect_args=_connect_args,
-    pool_pre_ping=True,
+    **_engine_kwargs,
 )
 db_session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
     bind=engine,
