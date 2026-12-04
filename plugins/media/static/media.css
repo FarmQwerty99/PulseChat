@@ -1,0 +1,463 @@
+.media-input-tools {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.media-normal-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chat-composer.is-recording .chat-composer-field,
+.chat-composer.is-recording > .chat-send-button,
+.chat-composer.is-recording .media-normal-controls {
+  display: none;
+}
+
+.chat-composer.is-recording .chat-input-tools,
+.chat-composer.is-recording .media-input-tools {
+  width: 100%;
+  flex: 1;
+}
+
+.chat-composer.is-recording .media-recorder-panel {
+  position: static;
+  width: 100%;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.media-tool-button,
+.media-voice-toggle {
+  display: grid;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid #343847;
+  border-radius: 9px;
+  background: #20232e;
+  color: #c6c9d4;
+  cursor: pointer;
+  font-size: 16px;
+  transition: background .16s ease, border-color .16s ease, color .16s ease;
+}
+
+.media-tool-button:hover,
+.media-voice-toggle:hover {
+  border-color: #635892;
+  background: #2a2938;
+  color: #e9e5ff;
+}
+
+.media-input-tools button,
+.media-lightbox button,
+.media-preview button,
+.media-recorder-panel button,
+.media-drop-overlay button {
+  user-select: none;
+}
+
+.media-input-tools button:disabled,
+.media-preview button:disabled,
+.media-recorder-panel button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+.media-file-input {
+  display: none;
+}
+
+.media-sticker-popover,
+.media-file-preview,
+.media-recorder-panel {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  bottom: calc(100% + 13px);
+  width: min(320px, calc(100vw - 32px));
+  padding: 13px;
+  border: 1px solid #353847;
+  border-radius: 13px;
+  background: #171922;
+  box-shadow: 0 18px 50px #0009;
+}
+
+.media-sticker-popover[hidden],
+.media-file-preview[hidden],
+.media-recorder-panel[hidden],
+.media-lightbox[hidden],
+.media-drop-overlay[hidden] {
+  display: none;
+}
+
+.media-popover-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  color: #e5e6ed;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.media-popover-heading span {
+  color: #83899a;
+  font-size: 9px;
+  font-weight: 500;
+}
+
+.media-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.media-sticker-choice {
+  display: grid;
+  min-width: 0;
+  place-items: center;
+  padding: 5px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #aeb3c0;
+  cursor: pointer;
+  font-size: 9px;
+  gap: 3px;
+}
+
+.media-sticker-choice:hover {
+  border-color: #514777;
+  background: #242135;
+  color: #e8e4ff;
+}
+
+.media-sticker-choice img {
+  width: 49px;
+  height: 49px;
+  object-fit: contain;
+}
+
+.media-preview-title {
+  margin: 0 0 9px;
+  color: #e5e6ed;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.media-preview-content {
+  display: grid;
+  min-height: 120px;
+  max-height: 220px;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid #303441;
+  border-radius: 9px;
+  background: #101218;
+}
+
+.media-preview-content img,
+.media-preview-content video {
+  display: block;
+  max-width: 100%;
+  max-height: 210px;
+  object-fit: contain;
+}
+
+.media-preview-caption {
+  width: 100%;
+  min-height: 36px;
+  margin-top: 9px;
+  padding: 8px 9px;
+  border: 1px solid #303441;
+  border-radius: 7px;
+  outline: none;
+  background: #101218;
+  color: #e4e6ed;
+  font: inherit;
+  font-size: 11px;
+}
+
+.media-preview-caption:focus {
+  border-color: #7669bd;
+}
+
+.media-preview-actions,
+.media-recorder-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.media-secondary-button,
+.media-primary-button {
+  min-height: 31px;
+  padding: 0 10px;
+  border: 1px solid #383b49;
+  border-radius: 7px;
+  background: #222530;
+  color: #c7cad5;
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+}
+
+.media-primary-button {
+  border-color: #7669bd;
+  background: linear-gradient(145deg, #8977e4, #6554b9);
+  color: #fff;
+}
+
+.media-recorder-panel {
+  right: auto;
+  left: 0;
+  display: flex;
+  width: max-content;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+}
+
+.media-recording-indicator {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #f05e68;
+  box-shadow: 0 0 12px #f05e68a8;
+  animation: media-recording-pulse 1s ease-in-out infinite;
+}
+
+.media-recording-time {
+  min-width: 35px;
+  color: #ececf2;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
+.media-recorder-actions {
+  margin: 0;
+}
+
+.media-cancel-recording {
+  color: #b6bac6;
+}
+
+.media-chat-drop-active {
+  outline: 2px dashed #9786f1;
+  outline-offset: -8px;
+}
+
+.media-drop-overlay {
+  position: absolute;
+  z-index: 15;
+  inset: 9px;
+  display: grid;
+  place-items: center;
+  border: 2px dashed #9280ec;
+  border-radius: 14px;
+  background: #171522e8;
+  color: #e4dfff;
+  font-size: 13px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.media-drop-overlay span {
+  display: grid;
+  place-items: center;
+  gap: 8px;
+}
+
+.chat-media-image {
+  display: block;
+  max-width: min(320px, 68vw);
+  max-height: 360px;
+  border-radius: 10px;
+  cursor: zoom-in;
+  object-fit: cover;
+}
+
+.chat-media-video {
+  display: block;
+  width: min(340px, 72vw);
+  max-height: 360px;
+  border-radius: 10px;
+  background: #08090d;
+}
+
+.chat-media-caption {
+  margin-top: 8px;
+}
+
+.media-voice-player {
+  display: flex;
+  min-width: 190px;
+  align-items: center;
+  gap: 10px;
+}
+
+.media-voice-toggle {
+  flex-basis: 31px;
+  width: 31px;
+  height: 31px;
+  border-color: #5c5189;
+  background: #29243b;
+  color: #d3caff;
+  font-size: 12px;
+}
+
+.media-voice-details {
+  flex: 1;
+  min-width: 110px;
+}
+
+.media-voice-track {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 7px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 9px;
+  background: #3a3b49;
+  cursor: pointer;
+}
+
+.media-voice-track span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #ad9dfd, #6fcdb0);
+}
+
+.media-voice-times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 5px;
+  color: #969bab;
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.media-voice-player audio {
+  display: none;
+}
+
+.chat-message-row.is-sticker {
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.chat-sticker-image {
+  display: block;
+  width: 140px;
+  height: 140px;
+  object-fit: contain;
+}
+
+.chat-sticker-time {
+  margin-bottom: 4px;
+  padding: 4px 6px;
+  border: 1px solid #343744;
+  border-radius: 7px;
+  background: #14161dcc;
+  color: #a5a9b5;
+  font-size: 8px;
+}
+
+.media-lightbox {
+  position: fixed;
+  z-index: 10020;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #07080ddf;
+  backdrop-filter: blur(10px);
+  overscroll-behavior: contain;
+}
+
+body.media-lightbox-open {
+  overflow: hidden;
+}
+
+.media-lightbox-toolbar {
+  position: absolute;
+  z-index: 2;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  left: max(14px, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.media-lightbox-toolbar button {
+  min-width: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid #ffffff30;
+  border-radius: 9px;
+  background: #171922d9;
+  color: #f0f0f5;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.media-lightbox-toolbar button:hover {
+  background: #292b38;
+}
+
+.media-lightbox-image {
+  max-width: min(92vw, 1500px);
+  max-height: 88vh;
+  object-fit: contain;
+  cursor: zoom-in;
+  user-select: none;
+  touch-action: none;
+  transition: transform .16s ease;
+  will-change: transform;
+}
+
+.media-lightbox-image.is-zoomed {
+  cursor: grab;
+  transition: none;
+}
+
+.media-lightbox-image.is-dragging {
+  cursor: grabbing;
+}
+
+@keyframes media-recording-pulse {
+  50% { opacity: .35; transform: scale(.78); }
+}
+
+@media (max-width: 600px) {
+  .media-tool-button {
+    flex-basis: 30px;
+    width: 30px;
+    height: 32px;
+  }
+
+  .chat-sticker-image {
+    width: 118px;
+    height: 118px;
+  }
+
+  .media-lightbox-image {
+    max-width: 100vw;
+    max-height: 90vh;
+  }
+}

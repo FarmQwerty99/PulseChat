@@ -62,7 +62,9 @@ class MessagePage(BaseModel):
 class MessageCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    content: str = Field(min_length=1, max_length=10_000)
+    content: str = Field(default="", max_length=10_000)
+    message_type: Literal["text", "image", "video", "voice", "sticker"] = "text"
+    media_url: str | None = Field(default=None, max_length=2_048)
     reply_to_id: int | None = Field(default=None, gt=0)
 
 

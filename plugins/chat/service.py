@@ -306,12 +306,30 @@ class ChatService:
         self,
         chat_id: int,
         content: str,
+        message_type: Literal["text", "image", "video", "voice", "sticker"] = "text",
+        media_url: str | None = None,
         reply_to_id: int | None = None,
     ) -> MessageResponse:
         chat = await self.get_chat(chat_id)
         clean_content = content.strip()
-        if not clean_content:
-            raise HTTPException(status_code=422, detail="Сообщение не может быть пустым.")
+        if message_type == "text":
+            if not clean_content:
+                raise HTTPException(status_code=422, detail="Сообщение не может быть пустым.")
+            if media_url is not None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Текстовое сообщение не может содержать медиафайл.",
+                )
+        elif not media_url:
+            raise HTTPException(status_code=422, detail="Для медиа-сообщения требуется файл.")
+        elif message_type == "sticker":
+            if not media_url.startswith("data:image/svg+xml;base64,"):
+                raise HTTPException(status_code=422, detail="Недопустимый формат стикера.")
+        elif not (
+            media_url.startswith("/media/")
+            or media_url.startswith("https://")
+        ):
+            raise HTTPException(status_code=422, detail="Недопустимая ссылка на медиафайл.")
         target_user_id = await self._peer_id(chat)
         hook = await self.kernel.hooks.execute(
             "before_message_send",
@@ -321,6 +339,8 @@ class ChatService:
                 "sender_id": self.user.id,
                 "target_user_id": target_user_id,
                 "content": clean_content,
+                "message_type": message_type,
+                "media_url": media_url,
             },
         )
         if not hook.allowed:
@@ -343,7 +363,8 @@ class ChatService:
             sender_id=self.user.id,
             sender_type="user",
             content=clean_content,
-            msg_type="text",
+            msg_type=message_type,
+            media_url=media_url,
             reply_to_id=reply.id if reply else None,
         )
         self.session.add(message)

@@ -197,6 +197,7 @@ and `PulseCore.connectWebSocket(...)` for shared browser services.
 | Друзья и контакты | `plugins/social/` | Поиск пользователей, заявки и список друзей, WebSocket-уведомления и черный список |
 | Чаты | `plugins/chat/` | Личные переписки, история, статусы, редактирование и удаление сообщений, WebSocket-доставка |
 | Персональный ИИ | `plugins/ai_bot/` | Изолированный Gemini-ассистент для каждого пользователя и потоковая генерация ответов |
+| Медиа | `plugins/media/` | Загрузка медиа, голосовые сообщения, встроенные стикеры и просмотрщик изображений |
 
 ### Auth plugin
 
@@ -281,7 +282,7 @@ HTTP and WebSocket requests reuse `get_current_user` and
 | `GET /api/chat/list` | List a user's chats, pinning their owned AI chat first and sorting other chats by latest visible message |
 | `POST /api/chat/direct/{target_user_id}` | Find or create a direct chat with another user |
 | `GET /api/chat/{chat_id}/messages` | Return a page of messages visible to the current user, with reply excerpts |
-| `POST /api/chat/{chat_id}/messages` | Run `before_message_send`, persist a text message, fan out over WebSocket, and publish `message.created` |
+| `POST /api/chat/{chat_id}/messages` | Run `before_message_send`, persist text or media, fan out over WebSocket, and publish `message.created` |
 | `PATCH /api/chat/messages/{message_id}` | Edit the author's text message |
 | `DELETE /api/chat/messages/{message_id}?scope=me\|all` | Hide a message for the current user or delete the author's message for all participants |
 | `WS /api/chat/ws?token=<JWT>` | Receive chat changes; send `chat.typing` and `chat.message.send` events |
@@ -297,8 +298,10 @@ social plugin can enforce its block list.
 The browser plugin renders chat list entries and conversations in the
 `chat-list-container` and `main-workspace` slots. It supports optimistic sends,
 reply excerpts, edits, deletion scopes, typing indicators, and paginated
-history. Social friend cards call `window.PulseChat.openDirectChat(userId)` to
-open their direct chat.
+history. Its media message payloads accept `message_type` values `text`,
+`image`, `video`, `voice`, or `sticker`, plus an optional `media_url`. Social
+friend cards call `window.PulseChat.openDirectChat(userId)` to open their
+direct chat.
 
 ### AI bot plugin
 
@@ -318,3 +321,27 @@ assistant response is saved as a `sender_type="ai"` message. If
 user-facing fallback rather than disrupting chat delivery. `POST
 /api/ai/clear-history` removes only the authenticated user's personal AI chat
 messages and broadcasts `ai.history.cleared`.
+
+### Media plugin
+
+`plugins/media/` mounts its authenticated upload endpoint and public sticker
+catalog under `/api/media`. It stores uploaded objects through the existing
+`kernel.storage.upload_file(...)` interface, which selects local storage in
+development or Supabase Storage when configured. Upload names are generated
+server-side under `chat_media/{user_id}/`; accepted image, video, and audio
+formats are checked against both MIME type and file signature, with per-kind
+size limits.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/media/upload` | Validate and store an image, video, or voice recording; returns `media_url`, `message_type`, `file_name`, and `size` |
+| `GET /api/media/stickers` | Return the built-in Pulse Reactions pack as offline-ready SVG data URIs |
+
+The browser entrypoints `static/plugin.js` and `static/plugin.css` load the
+media controls into the `chat-input-tools` slot. The plugin adds file preview
+and drag-and-drop, voice recording and playback, sticker selection, and a
+fullscreen image lightbox with zoom, pan, and download controls. Media messages
+are sent through the chat plugin, which includes `message_type` and `media_url`
+in `before_message_send` hook context and persists them in the existing
+`messages.msg_type` and `messages.media_url` columns. No core changes or schema
+migrations are required.

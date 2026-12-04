@@ -204,7 +204,17 @@ function renderChatList() {
     }
     const preview = document.createElement("span");
     preview.className = "chat-list-preview";
-    preview.textContent = chat.latest_message?.content || (chat.type === "ai_personal" ? "Ваш личный ассистент" : "@"+(chat.peer?.username || ""));
+    const latestMessage = chat.latest_message;
+    const mediaPreviews = {
+      image: "📷 Фото",
+      video: "🎥 Видео",
+      voice: "🎤 Голосовое сообщение",
+      sticker: "Стикер",
+    };
+    preview.textContent =
+      latestMessage?.content ||
+      mediaPreviews[latestMessage?.msg_type] ||
+      (chat.type === "ai_personal" ? "Ваш личный ассистент" : `@${chat.peer?.username || ""}`);
     content.append(heading, preview);
     button.append(content);
     if (chat.peer) {
@@ -223,6 +233,21 @@ function renderMessage(message) {
   row.className = `chat-message-row${mine ? " is-mine" : ""}${message.sender_type === "ai" ? " is-ai" : ""}`;
   row.dataset.messageId = String(message.id);
 
+  const messageType = message.is_deleted_for_all ? "text" : message.msg_type || "text";
+  if (messageType === "sticker" && message.media_url) {
+    row.classList.add("is-sticker");
+    const sticker = document.createElement("img");
+    sticker.className = "chat-sticker-image";
+    sticker.src = message.media_url;
+    sticker.alt = "Стикер";
+    sticker.loading = "lazy";
+    const time = document.createElement("time");
+    time.className = "chat-sticker-time";
+    time.textContent = message.pending ? "Отправка..." : formatTime(message.created_at);
+    row.append(sticker, time);
+    return row;
+  }
+
   const bubble = document.createElement("div");
   bubble.className = "chat-message-bubble";
   if (message.reply_to) {
@@ -235,10 +260,76 @@ function renderMessage(message) {
     quote.append(quoteSender, quoteText);
     bubble.append(quote);
   }
-  const text = document.createElement("p");
-  text.className = "chat-message-content";
-  text.textContent = message.content || "";
-  bubble.append(text);
+  if (messageType === "image" && message.media_url) {
+    const image = document.createElement("img");
+    image.className = "chat-media-image";
+    image.src = message.media_url;
+    image.alt = "Изображение";
+    image.loading = "lazy";
+    image.dataset.mediaLightbox = "";
+    image.tabIndex = 0;
+    image.setAttribute("role", "button");
+    image.setAttribute("aria-label", "Открыть изображение");
+    bubble.append(image);
+  } else if (messageType === "video" && message.media_url) {
+    const video = document.createElement("video");
+    video.className = "chat-media-video";
+    video.src = message.media_url;
+    video.controls = true;
+    video.preload = "metadata";
+    bubble.append(video);
+  } else if (messageType === "voice" && message.media_url) {
+    const player = document.createElement("div");
+    player.className = "media-voice-player";
+    player.dataset.voicePlayer = "";
+
+    const audio = document.createElement("audio");
+    audio.src = message.media_url;
+    audio.preload = "metadata";
+    audio.dataset.voiceAudio = "";
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "media-voice-toggle";
+    toggle.dataset.voiceToggle = "";
+    toggle.setAttribute("aria-label", "Воспроизвести голосовое сообщение");
+    toggle.textContent = "▶";
+
+    const details = document.createElement("div");
+    details.className = "media-voice-details";
+    const track = document.createElement("button");
+    track.type = "button";
+    track.className = "media-voice-track";
+    track.dataset.voiceSeek = "";
+    track.setAttribute("aria-label", "Перемотать голосовое сообщение");
+    const progress = document.createElement("span");
+    progress.dataset.voiceProgress = "";
+    track.append(progress);
+
+    const times = document.createElement("div");
+    times.className = "media-voice-times";
+    const currentTime = document.createElement("time");
+    currentTime.dataset.voiceCurrent = "";
+    currentTime.textContent = "0:00";
+    const duration = document.createElement("time");
+    duration.dataset.voiceDuration = "";
+    duration.textContent = "0:00";
+    times.append(currentTime, duration);
+    details.append(track, times);
+    player.append(toggle, details, audio);
+    bubble.append(player);
+  } else {
+    const text = document.createElement("p");
+    text.className = "chat-message-content";
+    text.textContent = message.content || "";
+    bubble.append(text);
+  }
+  if (["image", "video", "voice"].includes(messageType) && message.content?.trim()) {
+    const caption = document.createElement("p");
+    caption.className = "chat-message-content chat-media-caption";
+    caption.textContent = message.content;
+    bubble.append(caption);
+  }
   const metadata = document.createElement("div");
   metadata.className = "chat-message-meta";
   if (message.is_edited) {
@@ -257,7 +348,7 @@ function renderMessage(message) {
     actions.className = "chat-message-actions";
     const definitions = [
       ["reply", "Ответить"],
-      ...(mine ? [["edit", "Редактировать"]] : []),
+      ...(mine && messageType === "text" ? [["edit", "Редактировать"]] : []),
       ["delete-me", "Удалить у себя"],
       ...(mine ? [["delete-all", "Удалить у всех"]] : []),
     ];
@@ -408,7 +499,6 @@ async function sendCurrentMessage() {
     renderMessages({ scrollToBottom: true });
     return;
   }
-
   const optimisticId = `pending-${crypto.randomUUID()}`;
   const optimistic = {
     id: optimisticId,
@@ -454,6 +544,63 @@ async function sendCurrentMessage() {
     renderMessages({ scrollToBottom: true });
     input.value = content;
     showError(error);
+  }
+}
+
+async function sendMediaMessage(
+  messageType,
+  mediaUrl,
+  content = "",
+  targetChatId = activeChat?.id,
+) {
+  if (!targetChatId) throw new Error("Сначала выберите беседу.");
+  const optimisticId = `pending-${crypto.randomUUID()}`;
+  const optimistic = {
+    id: optimisticId,
+    chat_id: targetChatId,
+    sender_id: currentUserId,
+    sender_type: "user",
+    content,
+    msg_type: messageType,
+    media_url: mediaUrl,
+    media_meta: null,
+    reply_to_id: replyTarget?.id || null,
+    reply_to: null,
+    is_edited: false,
+    is_deleted_for_all: false,
+    created_at: new Date().toISOString(),
+    pending: true,
+  };
+  const isCurrentChat = () => activeChat?.id === targetChatId;
+  if (isCurrentChat()) {
+    messages.push(optimistic);
+    renderMessages({ scrollToBottom: true });
+    replyTarget = null;
+    updateReplyPreview();
+  }
+  try {
+    const saved = await api(`/api/chat/${targetChatId}/messages`, {
+      method: "POST",
+      body: {
+        content,
+        message_type: messageType,
+        media_url: mediaUrl,
+        reply_to_id: optimistic.reply_to_id,
+      },
+    });
+    if (isCurrentChat()) {
+      messages = messages.filter((message) => message.id !== optimisticId);
+      upsertMessage(saved);
+      renderMessages({ scrollToBottom: true });
+    }
+    await loadChatList();
+    return saved;
+  } catch (error) {
+    if (isCurrentChat()) {
+      messages = messages.filter((message) => message.id !== optimisticId);
+      renderMessages({ scrollToBottom: true });
+    }
+    throw error;
   }
 }
 
@@ -517,7 +664,12 @@ function handleSocketMessage(event) {
   if (payload.type === "chat.message.new" && payload.message) {
     const message = payload.message;
     const pending = messages.findIndex(
-      (item) => item.pending && item.chat_id === message.chat_id && item.content === message.content,
+      (item) =>
+        item.pending &&
+        item.chat_id === message.chat_id &&
+        item.content === message.content &&
+        item.msg_type === message.msg_type &&
+        item.media_url === message.media_url,
     );
     if (pending >= 0) messages.splice(pending, 1);
     if (activeChat?.id === message.chat_id) {
@@ -636,6 +788,10 @@ function initialize() {
   tokenPoll = window.setInterval(syncSocket, 1500);
   syncSocket();
   window.PulseChat = {
+    getActiveChatId() {
+      return activeChat?.id ?? null;
+    },
+    sendMediaMessage,
     async openDirectChat(userId) {
       const result = await api(`/api/chat/direct/${Number(userId)}`, { method: "POST" });
       await loadChatList();

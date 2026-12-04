@@ -73,7 +73,9 @@ async def send_message(
     return await _service(request, session, user).send_message(
         chat_id,
         payload.content,
-        payload.reply_to_id,
+        message_type=payload.message_type,
+        media_url=payload.media_url,
+        reply_to_id=payload.reply_to_id,
     )
 
 
@@ -158,7 +160,9 @@ async def chat_events(
                 elif payload.get("type") == "chat.message.send":
                     request_data = MessageCreate.model_validate(
                         {
-                            "content": payload.get("content"),
+                            "content": payload.get("content", ""),
+                            "message_type": payload.get("message_type", "text"),
+                            "media_url": payload.get("media_url"),
                             "reply_to_id": payload.get("reply_to_id"),
                         }
                     )
@@ -166,7 +170,9 @@ async def chat_events(
                     response = await service.send_message(
                         chat_id,
                         request_data.content,
-                        request_data.reply_to_id,
+                        message_type=request_data.message_type,
+                        media_url=request_data.media_url,
+                        reply_to_id=request_data.reply_to_id,
                     )
                     await websocket.send_json(
                         {

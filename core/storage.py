@@ -25,10 +25,13 @@ class StorageService:
     ) -> None:
         self._settings = app_settings
         self.media_directory = media_directory.resolve()
-        self._has_credentials = (
-            app_settings.supabase_url is not None
-            and app_settings.supabase_key is not None
+        supabase_url = (app_settings.supabase_url or "").strip()
+        supabase_key = (
+            app_settings.supabase_key.get_secret_value().strip()
+            if app_settings.supabase_key is not None
+            else ""
         )
+        self._has_credentials = bool(supabase_url and supabase_key)
         self._client = client
         self._client_error: str | None = None
         if self._has_credentials and self._client is None:
