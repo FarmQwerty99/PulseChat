@@ -32,8 +32,9 @@ REPORT_STATUSES: tuple[ReportStatus, ...] = ("pending", "resolved", "dismissed")
 
 
 async def _invalidate_report_cache(cache: SafeCache) -> None:
-    for report_status in REPORT_STATUSES:
-        await cache.delete(f"admin:reports:v1:{report_status}")
+    await cache.delete_many(
+        [f"admin:reports:v1:{report_status}" for report_status in REPORT_STATUSES]
+    )
 
 
 def _service(request: Request, session: AsyncSession) -> AdminService:

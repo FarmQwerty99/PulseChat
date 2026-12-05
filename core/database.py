@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import (
 
 from core.config import settings
 from core.logger import get_logger
+from core.performance import record_database_query, request_performance
 from models import Base
 
 logger = get_logger(__name__)
@@ -87,6 +88,35 @@ db_session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
     class_=AsyncSession,
     expire_on_commit=False,
 )
+
+
+def _before_cursor_execute(
+    _connection: Any,
+    _cursor: Any,
+    _statement: str,
+    _parameters: Any,
+    execution_context: Any,
+    _executemany: bool,
+) -> None:
+    if request_performance.get() is not None:
+        execution_context._pulsechat_query_started = time.perf_counter()
+
+
+def _after_cursor_execute(
+    _connection: Any,
+    _cursor: Any,
+    _statement: str,
+    _parameters: Any,
+    execution_context: Any,
+    _executemany: bool,
+) -> None:
+    started_at = getattr(execution_context, "_pulsechat_query_started", None)
+    if started_at is not None:
+        record_database_query(time.perf_counter() - started_at)
+
+
+event.listen(engine.sync_engine, "before_cursor_execute", _before_cursor_execute)
+event.listen(engine.sync_engine, "after_cursor_execute", _after_cursor_execute)
 
 
 async def init_db() -> dict[str, str]:

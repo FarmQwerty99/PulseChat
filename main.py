@@ -26,6 +26,7 @@ from core.event_bus import EventBus
 from core.hooks import HookPipeline
 from core.logger import get_logger
 from core.permissions import PermissionRegistry
+from core.performance import RequestPerformance, request_performance
 from core.registry import PluginRegistry
 from core.scheduler import KernelScheduler
 from core.storage import MEDIA_DIRECTORY, StorageService
@@ -223,6 +224,40 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def server_timing_middleware(request: Request, call_next):
+    metrics = RequestPerformance()
+    context_token = request_performance.set(metrics)
+    started_at = time.perf_counter()
+    try:
+        response = await call_next(request)
+    finally:
+        total_seconds = time.perf_counter() - started_at
+        request_performance.reset(context_token)
+
+    total_ms = total_seconds * 1000
+    database_ms = metrics.database_seconds * 1000
+    redis_ms = metrics.redis_seconds * 1000
+    response.headers["Server-Timing"] = (
+        f'db;dur={database_ms:.2f};desc="queries={metrics.query_count}", '
+        f"redis;dur={redis_ms:.2f}, total;dur={total_ms:.2f}"
+    )
+    if metrics.query_count > 5 or total_ms > 1000:
+        logger.warning(
+            "Slow HTTP request %s %s: %s SQL queries, db=%.2fms redis=%.2fms total=%.2fms",
+            request.method,
+            request.url.path,
+            metrics.query_count,
+            database_ms,
+            redis_ms,
+            total_ms,
+            extra={"module_context": "performance"},
+        )
+    return response
+
+
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 app.mount(
     "/media",

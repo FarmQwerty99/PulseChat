@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -8,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.context import KernelContext
@@ -157,9 +156,20 @@ class AdminService:
         return report
 
     async def overview(self) -> AdminOverview:
-        total_users = int(
-            await self.session.scalar(select(func.count(User.id))) or 0
-        )
+        user_rows = (
+            await self.session.execute(
+                select(
+                    User.id,
+                    func.count(User.id).over().label("total_users"),
+                    func.sum(case((User.is_banned.is_(True), 1), else_=0))
+                    .over()
+                    .label("banned_users"),
+                ).order_by(User.id)
+            )
+        ).all()
+        user_ids = [row.id for row in user_rows]
+        total_users = int(user_rows[0].total_users) if user_rows else 0
+        banned_users = int(user_rows[0].banned_users or 0) if user_rows else 0
         open_reports = int(
             await self.session.scalar(
                 select(func.count(ModerationReport.id)).where(
@@ -168,19 +178,12 @@ class AdminService:
             )
             or 0
         )
-        banned_users = int(
-            await self.session.scalar(
-                select(func.count(User.id)).where(User.is_banned.is_(True))
-            )
-            or 0
-        )
-        user_ids = list((await self.session.scalars(select(User.id))).all())
         online_users = 0
         for offset in range(0, len(user_ids), ONLINE_CHECK_BATCH_SIZE):
             batch = user_ids[offset : offset + ONLINE_CHECK_BATCH_SIZE]
             online_users += sum(
-                await asyncio.gather(
-                    *(self.kernel.cache.exists(f"online:user:{user_id}") for user_id in batch)
+                await self.kernel.cache.exists_many(
+                    [f"online:user:{user_id}" for user_id in batch]
                 )
             )
         return AdminOverview(

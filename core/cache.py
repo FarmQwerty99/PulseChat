@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from core.logger import get_logger
+from core.performance import record_redis_operation
 
 logger = get_logger(__name__)
 
@@ -61,6 +62,9 @@ class InMemoryCache:
             self._values.pop(key)
             return True
 
+    async def delete_many(self, keys: list[str]) -> int:
+        return sum(await asyncio.gather(*(self.delete(key) for key in keys)))
+
     async def exists(self, key: str) -> bool:
         with self._lock:
             item = self._values.get(key)
@@ -71,6 +75,9 @@ class InMemoryCache:
                 self._values.pop(key, None)
                 return False
             return True
+
+    async def exists_many(self, keys: list[str]) -> list[bool]:
+        return [await self.exists(key) for key in keys]
 
     async def _cleanup_loop(self) -> None:
         try:
@@ -132,19 +139,32 @@ class SafeCache:
     async def get(self, key: str) -> Any | None:
         if not self.is_redis_active or self._redis is None:
             return await self._memory.get(key)
+        started_at = time.perf_counter()
         try:
             raw = await self._redis.get(key)
             return None if raw is None else json.loads(raw)
         except Exception:
             await self._fallback("get")
             return await self._memory.get(key)
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
 
     async def set(self, key: str, value: Any, ttl: float | None = None) -> None:
         _validate_ttl(ttl)
-        encoded = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+        try:
+            encoded = json.dumps(
+                value,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                default=str,
+            )
+        except (TypeError, ValueError):
+            logger.exception("Cache value serialization failed", extra={"cache_key": key})
+            raise
         if not self.is_redis_active or self._redis is None:
             await self._memory.set(key, value, ttl)
             return
+        started_at = time.perf_counter()
         try:
             if ttl is None:
                 await self._redis.set(key, encoded)
@@ -155,34 +175,77 @@ class SafeCache:
         except Exception:
             await self._fallback("set")
             await self._memory.set(key, value, ttl)
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
 
     async def delete(self, key: str) -> bool:
         if not self.is_redis_active or self._redis is None:
             return await self._memory.delete(key)
+        started_at = time.perf_counter()
         try:
             return bool(await self._redis.delete(key))
         except Exception:
             await self._fallback("delete")
             return await self._memory.delete(key)
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
+
+    async def delete_many(self, keys: list[str]) -> int:
+        if not keys:
+            return 0
+        if not self.is_redis_active or self._redis is None:
+            return await self._memory.delete_many(keys)
+        started_at = time.perf_counter()
+        try:
+            return int(await self._redis.delete(*keys))
+        except Exception:
+            await self._fallback("delete_many")
+            return await self._memory.delete_many(keys)
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
 
     async def exists(self, key: str) -> bool:
         if not self.is_redis_active or self._redis is None:
             return await self._memory.exists(key)
+        started_at = time.perf_counter()
         try:
             return bool(await self._redis.exists(key))
         except Exception:
             await self._fallback("exists")
             return await self._memory.exists(key)
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
+
+    async def exists_many(self, keys: list[str]) -> list[bool]:
+        if not keys:
+            return []
+        if not self.is_redis_active or self._redis is None:
+            return await asyncio.gather(*(self._memory.exists(key) for key in keys))
+
+        started_at = time.perf_counter()
+        try:
+            pipeline = self._redis.pipeline(transaction=False)
+            for key in keys:
+                pipeline.exists(key)
+            return [bool(value) for value in await pipeline.execute()]
+        except Exception:
+            await self._fallback("exists_many")
+            return await asyncio.gather(*(self._memory.exists(key) for key in keys))
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
 
     async def ping(self) -> dict[str, str | bool]:
         if not self.is_redis_active or self._redis is None:
             return {"status": "local_fallback", "redis_active": False}
+        started_at = time.perf_counter()
         try:
             await self._redis.ping()
             return {"status": "online", "redis_active": True}
         except Exception:
             await self._fallback("ping")
             return {"status": "local_fallback", "redis_active": False}
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
 
     async def _fallback(self, operation: str) -> None:
         logger.exception("Redis operation %s failed; switching to in-memory cache", operation)

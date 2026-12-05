@@ -37,6 +37,7 @@ async def ensure_personal_chat(kernel: KernelContext, user_id: int) -> int | Non
             user = await session.get(User, user_id)
             if user is None or user.is_banned:
                 return None
+            changed = False
             chat = await session.scalar(
                 select(Chat)
                 .where(Chat.type == "ai_personal", Chat.owner_id == user_id)
@@ -44,6 +45,7 @@ async def ensure_personal_chat(kernel: KernelContext, user_id: int) -> int | Non
                 .limit(1)
             )
             if chat is None:
+                changed = True
                 chat = Chat(
                     type="ai_personal",
                     title="Gemini AI",
@@ -65,13 +67,16 @@ async def ensure_personal_chat(kernel: KernelContext, user_id: int) -> int | Non
                 for member in members:
                     if member.user_id != user_id:
                         await session.delete(member)
+                        changed = True
                 if not any(member.user_id == user_id for member in members):
                     session.add(ChatMember(chat_id=chat.id, user_id=user_id, role="owner"))
+                    changed = True
 
             message_count = await session.scalar(
                 select(func.count(Message.id)).where(Message.chat_id == chat.id)
             )
             if not message_count:
+                changed = True
                 session.add(
                     Message(
                         chat_id=chat.id,
@@ -82,7 +87,15 @@ async def ensure_personal_chat(kernel: KernelContext, user_id: int) -> int | Non
                     )
                 )
             await session.commit()
-            return chat.id
+            chat_id = chat.id
+    if changed:
+        await kernel.cache.delete_many(
+            [
+                f"chat:list:v1:{user_id}",
+                f"chat:messages:v1:{chat_id}:{user_id}:first50",
+            ]
+        )
+    return chat_id
 
 
 async def _owned_personal_chat(kernel: KernelContext, chat_id: int) -> tuple[int, list[Message]] | None:
@@ -135,6 +148,13 @@ async def clear_personal_history(kernel: KernelContext, user_id: int) -> bool:
             return False
         await session.execute(delete(Message).where(Message.chat_id == chat.id))
         await session.commit()
+        chat_id = chat.id
+    await kernel.cache.delete_many(
+        [
+            f"chat:list:v1:{user_id}",
+            f"chat:messages:v1:{chat_id}:{user_id}:first50",
+        ]
+    )
     await kernel.ws_manager.send_personal(
         user_id,
         {"type": "ai.history.cleared", "chat_id": chat_id},
@@ -255,6 +275,12 @@ async def generate_reply(kernel: KernelContext, event: dict[str, Any]) -> None:
         session.add(answer)
         await session.commit()
         await session.refresh(answer)
+        await kernel.cache.delete_many(
+            [
+                f"chat:list:v1:{owner_id}",
+                f"chat:messages:v1:{chat_id}:{owner_id}:first50",
+            ]
+        )
         message = {
             "id": answer.id,
             "chat_id": chat_id,

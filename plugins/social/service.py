@@ -5,6 +5,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from fastapi import HTTPException, status
+from pydantic import ValidationError
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,12 +22,30 @@ from plugins.social.schemas import (
 )
 
 BLOCKED_MESSAGE = "Отправка сообщений ограничена настройками приватности (ЧС)"
+FRIENDS_CACHE_TTL_SECONDS = 30
+
+
+def _other_user_id(relation: Friendship, viewer_id: int) -> int:
+    return (
+        relation.addressee_id
+        if relation.requester_id == viewer_id
+        else relation.requester_id
+    )
 
 
 class SocialService:
     def __init__(self, kernel: KernelContext, session: AsyncSession) -> None:
         self.kernel = kernel
         self.session = session
+
+    @staticmethod
+    def _friends_cache_key(user_id: int) -> str:
+        return f"social:friends:v1:{user_id}"
+
+    async def _invalidate_friends_cache(self, user_ids: Iterable[int]) -> None:
+        await self.kernel.cache.delete_many(
+            [self._friends_cache_key(user_id) for user_id in set(user_ids)]
+        )
 
     async def search(self, viewer: User, query: str) -> list[SocialUser]:
         value = query.strip()
@@ -68,60 +87,144 @@ class SocialService:
         return await self._user_cards(viewer.id, users)
 
     async def friends(self, viewer: User) -> FriendsResponse:
-        accepted = list(
+        cache_key = self._friends_cache_key(viewer.id)
+        cached = await self.kernel.cache.get(cache_key)
+        if isinstance(cached, dict):
+            try:
+                return FriendsResponse.model_validate(cached)
+            except ValidationError:
+                await self.kernel.cache.delete(cache_key)
+
+        relations = list(
             (
                 await self.session.scalars(
                     select(Friendship)
                     .where(
-                        Friendship.status == "accepted",
                         or_(
                             Friendship.requester_id == viewer.id,
                             Friendship.addressee_id == viewer.id,
-                        ),
+                        )
                     )
-                    .order_by(Friendship.updated_at.desc(), Friendship.id.desc())
+                    .order_by(Friendship.created_at.desc(), Friendship.id.desc())
                 )
             ).all()
         )
-        friend_ids = list(
-            dict.fromkeys(
-                row.addressee_id if row.requester_id == viewer.id else row.requester_id
-                for row in accepted
+        friend_rows = [row for row in relations if row.status == "accepted"]
+        friend_rows.sort(key=lambda row: (row.updated_at, row.id), reverse=True)
+        unique_friends: dict[int, Friendship] = {}
+        for row in friend_rows:
+            unique_friends.setdefault(_other_user_id(row, viewer.id), row)
+        friend_rows = list(unique_friends.values())
+        incoming_rows = [
+            row
+            for row in relations
+            if row.status == "pending" and row.addressee_id == viewer.id
+        ]
+        outgoing_rows = [
+            row
+            for row in relations
+            if row.status == "pending" and row.requester_id == viewer.id
+        ]
+        related_user_ids = list(
+            dict.fromkeys(_other_user_id(row, viewer.id) for row in relations)
+        )
+        users_by_id = await self._users_by_id(related_user_ids)
+        blocks = []
+        if related_user_ids:
+            blocks = (
+                await self.session.scalars(
+                    select(UserBlock).where(
+                        or_(
+                            and_(
+                                UserBlock.blocker_id == viewer.id,
+                                UserBlock.blocked_id.in_(related_user_ids),
+                            ),
+                            and_(
+                                UserBlock.blocked_id == viewer.id,
+                                UserBlock.blocker_id.in_(related_user_ids),
+                            ),
+                        )
+                    )
+                )
+            ).all()
+        relationships: dict[int, RelationshipStatus] = {
+            user_id: "none" for user_id in related_user_ids
+        }
+        for block in blocks:
+            target_id = (
+                block.blocked_id
+                if block.blocker_id == viewer.id
+                else block.blocker_id
             )
-        )
-        friends_by_id = await self._users_by_id(friend_ids)
-        friends = await self._user_cards(
-            viewer.id,
-            [friends_by_id[user_id] for user_id in friend_ids if user_id in friends_by_id],
-        )
+            relationships[target_id] = (
+                "blocked_by_me" if block.blocker_id == viewer.id else "blocked_me"
+            )
+        for relation in relations:
+            target_id = _other_user_id(relation, viewer.id)
+            if relationships[target_id] != "none":
+                continue
+            if relation.status == "accepted":
+                relationships[target_id] = "friends"
+            elif relation.status == "pending":
+                relationships[target_id] = (
+                    "outgoing_request"
+                    if relation.requester_id == viewer.id
+                    else "incoming_request"
+                )
 
-        incoming_rows = list(
-            (
-                await self.session.scalars(
-                    select(Friendship)
-                    .where(
-                        Friendship.status == "pending",
-                        Friendship.addressee_id == viewer.id,
-                    )
-                    .order_by(Friendship.created_at.desc(), Friendship.id.desc())
-                )
-            ).all()
+        users = [
+            users_by_id[user_id]
+            for user_id in related_user_ids
+            if user_id in users_by_id
+        ]
+        online_values = await self.kernel.cache.exists_many(
+            [f"online:user:{user.id}" for user in users]
         )
-        outgoing_rows = list(
-            (
-                await self.session.scalars(
-                    select(Friendship)
-                    .where(
-                        Friendship.status == "pending",
-                        Friendship.requester_id == viewer.id,
-                    )
-                    .order_by(Friendship.created_at.desc(), Friendship.id.desc())
+        cards_by_id = {
+            user.id: SocialUser(
+                id=user.id,
+                public_id=user.public_id,
+                username=user.username,
+                display_name=user.display_name,
+                avatar_url=user.avatar_url,
+                bio=user.bio,
+                is_online=online,
+                last_seen_at=user.last_seen_at,
+                relationship=relationships.get(user.id, "none"),
+            )
+            for user, online in zip(users, online_values)
+        }
+        response = FriendsResponse(
+            friends=[
+                cards_by_id[_other_user_id(row, viewer.id)]
+                for row in friend_rows
+                if _other_user_id(row, viewer.id) in cards_by_id
+            ],
+            incoming=[
+                FriendRequestItem(
+                    request_id=row.id,
+                    user=cards_by_id[_other_user_id(row, viewer.id)],
+                    created_at=row.created_at,
                 )
-            ).all()
+                for row in incoming_rows
+                if _other_user_id(row, viewer.id) in cards_by_id
+            ],
+            outgoing=[
+                FriendRequestItem(
+                    request_id=row.id,
+                    user=cards_by_id[_other_user_id(row, viewer.id)],
+                    created_at=row.created_at,
+                )
+                for row in outgoing_rows
+                if _other_user_id(row, viewer.id) in cards_by_id
+            ],
         )
-        incoming = await self._request_items(incoming_rows, viewer.id, incoming=True)
-        outgoing = await self._request_items(outgoing_rows, viewer.id, incoming=False)
-        return FriendsResponse(friends=friends, incoming=incoming, outgoing=outgoing)
+        await self.kernel.cache.set(
+            cache_key,
+            response.model_dump(mode="json"),
+            ttl=FRIENDS_CACHE_TTL_SECONDS,
+        )
+        return response
 
     async def request_friend(self, viewer: User, target_user_id: int) -> dict[str, Any]:
         target = await self._active_user(target_user_id)
@@ -159,6 +262,7 @@ class SocialService:
                 if relation is not incoming:
                     await self.session.delete(relation)
             await self.session.commit()
+            await self._invalidate_friends_cache((viewer.id, target.id))
             await self._emit_friend_accepted(target.id, viewer)
             return {
                 "ok": True,
@@ -229,6 +333,7 @@ class SocialService:
                 "request_id": duplicate.id,
             }
 
+        await self._invalidate_friends_cache((viewer.id, target.id))
         from_user = (await self._user_cards(viewer.id, [viewer]))[0]
         await self.kernel.event_bus.emit(
             "social.friend_request_sent",
@@ -267,11 +372,14 @@ class SocialService:
             sender = await self._active_user(request.requester_id)
             request.status = "accepted"
             await self.session.commit()
+            await self._invalidate_friends_cache((viewer.id, sender.id))
             await self._emit_friend_accepted(sender.id, viewer)
             return {"ok": True, "message": "Теперь вы друзья!", "request_id": request.id}
 
+        requester_id = request.requester_id
         request.status = "declined"
         await self.session.commit()
+        await self._invalidate_friends_cache((viewer.id, requester_id))
         return {"ok": True, "message": "Заявка отклонена.", "request_id": request.id}
 
     async def remove_friend(self, viewer: User, user_id: int) -> dict[str, Any]:
@@ -299,6 +407,7 @@ class SocialService:
         for row in removable:
             await self.session.delete(row)
         await self.session.commit()
+        await self._invalidate_friends_cache((viewer.id, user_id))
         return {"ok": True, "message": "Связь удалена."}
 
     async def block_user(self, viewer: User, user_id: int) -> dict[str, Any]:
@@ -317,6 +426,7 @@ class SocialService:
         relations = await self._relations_between(viewer.id, target.id)
         for relation in relations:
             await self.session.delete(relation)
+        changed = existing is None or bool(relations)
         if existing is None:
             self.session.add(UserBlock(blocker_id=viewer.id, blocked_id=target.id))
         try:
@@ -334,12 +444,16 @@ class SocialService:
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Не удалось обновить черный список. Попробуйте снова.",
                 )
+            if changed:
+                await self._invalidate_friends_cache((viewer.id, target.id))
             return {"ok": True, "message": "Пользователь уже в черном списке."}
         message = (
             "Пользователь уже в черном списке."
             if existing is not None
             else "Пользователь добавлен в черный список."
         )
+        if changed:
+            await self._invalidate_friends_cache((viewer.id, target.id))
         return {"ok": True, "message": message}
 
     async def unblock_user(self, viewer: User, user_id: int) -> dict[str, Any]:

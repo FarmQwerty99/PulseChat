@@ -14,6 +14,8 @@ let typingIdleTimer = null;
 let replyTarget = null;
 let editingMessageId = null;
 let tokenPoll = null;
+let chatListRequest = null;
+let chatListRefreshTimer = null;
 
 function getToken() {
   try {
@@ -400,8 +402,52 @@ function setHeader(chat) {
 }
 
 async function loadChatList() {
-  const result = await api("/api/chat/list");
-  chatItems = result.chats || [];
+  if (chatListRequest) return chatListRequest;
+  chatListRequest = api("/api/chat/list")
+    .then((result) => {
+      chatItems = result.chats || [];
+      renderChatList();
+      return chatItems;
+    })
+    .finally(() => {
+      chatListRequest = null;
+    });
+  return chatListRequest;
+}
+
+function scheduleChatListRefresh() {
+  if (chatListRefreshTimer) return;
+  chatListRefreshTimer = window.setTimeout(() => {
+    chatListRefreshTimer = null;
+    loadChatList().catch(showError);
+  }, 100);
+}
+
+function updateChatListFromMessage(message) {
+  const chat = chatItems.find((item) => item.id === message.chat_id);
+  if (!chat) {
+    scheduleChatListRefresh();
+    return;
+  }
+  if (message.is_deleted_for_all) {
+    if (chat.latest_message?.id === message.id) scheduleChatListRefresh();
+    return;
+  }
+  if (
+    message.id !== chat.latest_message?.id &&
+    Date.parse(message.created_at) < Date.parse(chat.updated_at)
+  ) {
+    return;
+  }
+  chat.latest_message = message;
+  chat.updated_at = message.created_at || chat.updated_at;
+  chatItems.sort((left, right) => {
+    if (left.type === "ai_personal" || right.type === "ai_personal") {
+      return left.type === right.type ? 0 : left.type === "ai_personal" ? -1 : 1;
+    }
+    return Date.parse(right.latest_message?.created_at || right.updated_at)
+      - Date.parse(left.latest_message?.created_at || left.updated_at);
+  });
   renderChatList();
 }
 
@@ -538,7 +584,7 @@ async function sendCurrentMessage() {
     messages = messages.filter((message) => message.id !== optimisticId);
     upsertMessage(saved);
     renderMessages({ scrollToBottom: true });
-    await loadChatList();
+    updateChatListFromMessage(saved);
   } catch (error) {
     messages = messages.filter((message) => message.id !== optimisticId);
     renderMessages({ scrollToBottom: true });
@@ -593,7 +639,7 @@ async function sendMediaMessage(
       upsertMessage(saved);
       renderMessages({ scrollToBottom: true });
     }
-    await loadChatList();
+    updateChatListFromMessage(saved);
     return saved;
   } catch (error) {
     if (isCurrentChat()) {
@@ -676,14 +722,18 @@ function handleSocketMessage(event) {
       upsertMessage(message);
       renderMessages({ scrollToBottom: true });
     }
-    loadChatList().catch(showError);
+    updateChatListFromMessage(message);
   } else if (payload.type === "chat.message.edited" && payload.message) {
+    updateChatListFromMessage(payload.message);
     if (activeChat?.id === payload.message.chat_id) {
       upsertMessage(payload.message);
       renderMessages();
     }
-    loadChatList().catch(showError);
   } else if (payload.type === "chat.message.deleted" && payload.scope === "all") {
+    const listedChat = chatItems.find((item) => item.id === payload.chat_id);
+    if (listedChat?.latest_message?.id === payload.message_id) {
+      scheduleChatListRefresh();
+    }
     if (activeChat?.id === payload.chat_id) {
       const message = messages.find((item) => item.id === payload.message_id);
       if (message) {
@@ -692,7 +742,6 @@ function handleSocketMessage(event) {
         renderMessages();
       }
     }
-    loadChatList().catch(showError);
   } else if (payload.type === "chat.typing" && activeChat?.id === payload.chat_id) {
     const status = chatRoot.querySelector("[data-chat-status]");
     status.textContent = "печатает...";
@@ -729,7 +778,7 @@ function handleSocketMessage(event) {
       upsertMessage(payload.message);
       renderMessages({ scrollToBottom: true });
     }
-    loadChatList().catch(showError);
+    updateChatListFromMessage(payload.message);
   } else if (payload.type === "ai.history.cleared" && activeChat?.id === payload.chat_id) {
     messages = [];
     renderMessages();
@@ -761,11 +810,10 @@ function syncSocket() {
 async function bootstrap() {
   const [user, result] = await Promise.all([
     api("/api/auth/me"),
-    api("/api/chat/list"),
+    loadChatList(),
   ]);
   currentUserId = user.id;
-  chatItems = result.chats || [];
-  renderChatList();
+  chatItems = result;
   if (activeChat) {
     const refreshed = chatItems.find((chat) => chat.id === activeChat.id);
     if (!refreshed) {
@@ -800,9 +848,7 @@ function initialize() {
     openAiChat() {
       const aiChat = chatItems.find((chat) => chat.type === "ai_personal");
       if (aiChat) return openChat(aiChat);
-      return api("/api/chat/list").then((result) => {
-        chatItems = result.chats || [];
-        renderChatList();
+      return loadChatList().then(() => {
         const chat = chatItems.find((item) => item.type === "ai_personal");
         if (chat) return openChat(chat);
         throw new Error("Персональный ИИ-чат пока недоступен.");
@@ -811,6 +857,7 @@ function initialize() {
   };
   window.addEventListener("beforeunload", () => {
     window.clearInterval(tokenPoll);
+    window.clearTimeout(chatListRefreshTimer);
     window.clearTimeout(typingTimer);
     window.clearTimeout(typingIdleTimer);
     socket?.close();

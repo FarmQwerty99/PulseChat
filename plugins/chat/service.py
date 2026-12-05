@@ -5,8 +5,10 @@ from typing import Any, Iterable, Literal
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, cast, func, literal, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+from sqlalchemy.types import String
 
 from core.context import KernelContext
 from models import Chat, ChatMember, Message, User, UserBlock
@@ -20,6 +22,8 @@ from plugins.chat.schemas import (
 
 DELETED_MESSAGE_TEXT = "Это сообщение удалено."
 CHAT_LIST_CACHE_TTL_SECONDS = 20
+MESSAGE_PAGE_CACHE_TTL_SECONDS = 30
+MESSAGE_PAGE_CACHE_LIMIT = 50
 
 
 def _utc_datetime(value: datetime) -> datetime:
@@ -71,41 +75,88 @@ class ChatService:
         return chats
 
     async def _invalidate_chat_lists(self, user_ids: Iterable[int]) -> None:
-        for user_id in set(user_ids):
-            await self.kernel.cache.delete(self._chat_list_cache_key(user_id))
+        await self.kernel.cache.delete_many(
+            [self._chat_list_cache_key(user_id) for user_id in set(user_ids)]
+        )
+
+    @staticmethod
+    def _message_page_cache_key(chat_id: int, user_id: int) -> str:
+        return f"chat:messages:v1:{chat_id}:{user_id}:first50"
+
+    async def _invalidate_chat_data(
+        self,
+        chat_id: int,
+        user_ids: Iterable[int],
+    ) -> None:
+        participants = set(user_ids)
+        await self.kernel.cache.delete_many(
+            [
+                *(
+                    self._chat_list_cache_key(user_id)
+                    for user_id in participants
+                ),
+                *(
+                    self._message_page_cache_key(chat_id, user_id)
+                    for user_id in participants
+                ),
+            ]
+        )
+
+    def _not_deleted_for_user(self):
+        dialect = self.session.get_bind().dialect.name
+        if dialect == "sqlite":
+            deleted_users = func.json_each(Message.deleted_for_users).table_valued(
+                "value"
+            ).alias("deleted_user")
+        elif dialect == "postgresql":
+            deleted_users = func.json_array_elements_text(
+                Message.deleted_for_users
+            ).table_valued("value").alias("deleted_user")
+        else:
+            return true()
+        return not_(
+            select(literal(1))
+            .select_from(deleted_users)
+            .where(cast(deleted_users.c.value, String) == str(self.user.id))
+            .exists()
+        )
 
     async def get_chat(self, chat_id: int) -> Chat:
-        chat = await self.session.get(Chat, chat_id)
-        if chat is None:
-            raise HTTPException(status_code=404, detail="Чат не найден.")
-        if chat.type == "ai_personal":
-            if chat.owner_id != self.user.id:
-                raise HTTPException(status_code=404, detail="Чат не найден.")
-            member_ids = list(
-                (
-                    await self.session.scalars(
-                        select(ChatMember.user_id).where(ChatMember.chat_id == chat.id)
-                    )
-                ).all()
-            )
-            if member_ids != [self.user.id]:
-                raise HTTPException(status_code=404, detail="Чат не найден.")
-        else:
-            member = await self.session.scalar(
-                select(ChatMember.id).where(
-                    ChatMember.chat_id == chat.id,
-                    ChatMember.user_id == self.user.id,
+        membership = aliased(ChatMember)
+        member_count = (
+            select(func.count(ChatMember.id))
+            .where(ChatMember.chat_id == Chat.id)
+            .correlate(Chat)
+            .scalar_subquery()
+        )
+        row = (
+            await self.session.execute(
+                select(Chat, membership.id, member_count)
+                .outerjoin(
+                    membership,
+                    and_(
+                        membership.chat_id == Chat.id,
+                        membership.user_id == self.user.id,
+                    ),
                 )
+                .where(Chat.id == chat_id)
             )
-            if member is None:
-                raise HTTPException(status_code=403, detail="Нет доступа к этому чату.")
+        ).one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Чат не найден.")
+        chat, member_id, member_total = row
+        if chat.type == "ai_personal":
+            if (
+                chat.owner_id != self.user.id
+                or member_id is None
+                or member_total != 1
+            ):
+                raise HTTPException(status_code=404, detail="Чат не найден.")
+        elif member_id is None:
+            raise HTTPException(status_code=403, detail="Нет доступа к этому чату.")
         return chat
 
     async def list_chats(self) -> list[ChatListItem]:
-        await self.kernel.event_bus.emit(
-            "ai.ensure_chat",
-            {"user_id": self.user.id},
-        )
         cache_key = self._chat_list_cache_key(self.user.id)
         cached = await self.kernel.cache.get(cache_key)
         if isinstance(cached, list):
@@ -114,25 +165,37 @@ class ChatService:
             except ValidationError:
                 await self.kernel.cache.delete(cache_key)
 
-        memberships = list(
-            (
-                await self.session.scalars(
-                    select(ChatMember)
-                    .join(Chat, Chat.id == ChatMember.chat_id)
-                    .where(ChatMember.user_id == self.user.id)
-                )
-            ).all()
+        await self.kernel.event_bus.emit(
+            "ai.ensure_chat",
+            {"user_id": self.user.id},
         )
-        chat_ids = list(dict.fromkeys(member.chat_id for member in memberships))
+        peer_membership = aliased(ChatMember)
+        rows = (
+            await self.session.execute(
+                select(Chat, User)
+                .join(ChatMember, ChatMember.chat_id == Chat.id)
+                .outerjoin(
+                    peer_membership,
+                    and_(
+                        peer_membership.chat_id == Chat.id,
+                        peer_membership.user_id != self.user.id,
+                        Chat.type == "direct",
+                    ),
+                )
+                .outerjoin(User, User.id == peer_membership.user_id)
+                .where(ChatMember.user_id == self.user.id)
+            )
+        ).all()
+        chats_by_id = {chat.id: chat for chat, _ in rows}
+        users_by_id = {
+            chat.id: peer
+            for chat, peer in rows
+            if chat.type == "direct" and peer is not None
+        }
+        chats = list(chats_by_id.values())
+        chat_ids = list(chats_by_id)
         if not chat_ids:
             return await self._cache_chat_list([])
-        chats = list(
-            (
-                await self.session.scalars(
-                    select(Chat).where(Chat.id.in_(chat_ids))
-                )
-            ).all()
-        )
         chats = [
             chat
             for chat in chats
@@ -141,23 +204,49 @@ class ChatService:
         chat_ids = [chat.id for chat in chats]
         if not chat_ids:
             return await self._cache_chat_list([])
-        users_by_id = await self._chat_users(chats)
-        messages = list(
+        ranked_messages = (
+            select(
+                Message,
+                func.row_number()
+                .over(
+                    partition_by=Message.chat_id,
+                    order_by=(Message.created_at.desc(), Message.id.desc()),
+                )
+                .label("message_rank"),
+            )
+            .where(
+                Message.chat_id.in_(chat_ids),
+                Message.is_deleted_for_all.is_(False),
+                self._not_deleted_for_user(),
+            )
+            .subquery()
+        )
+        latest_message = aliased(Message, ranked_messages)
+        latest_messages = list(
             (
                 await self.session.scalars(
-                    select(Message)
-                    .where(Message.chat_id.in_(chat_ids))
-                    .order_by(Message.created_at.desc(), Message.id.desc())
+                    select(latest_message).where(ranked_messages.c.message_rank == 1)
                 )
             ).all()
         )
-        latest_by_chat: dict[int, Message] = {}
-        for message in messages:
-            if message.is_deleted_for_all:
-                continue
-            if self.user.id in (message.deleted_for_users or []):
-                continue
-            latest_by_chat.setdefault(message.chat_id, message)
+        serialized_latest = await self.serialize_messages(latest_messages)
+        latest_response_by_chat = {
+            message.chat_id: response
+            for message, response in zip(latest_messages, serialized_latest)
+        }
+        peer_ids = list(
+            dict.fromkeys(
+                peer.id
+                for chat in chats
+                if chat.type == "direct"
+                for peer in (users_by_id.get(chat.id),)
+                if peer is not None
+            )
+        )
+        online_values = await self.kernel.cache.exists_many(
+            [f"online:user:{peer_id}" for peer_id in peer_ids]
+        )
+        online_by_user_id = dict(zip(peer_ids, online_values))
 
         items: list[ChatListItem] = []
         for chat in chats:
@@ -166,7 +255,7 @@ class ChatService:
             if chat.type == "direct":
                 peer = users_by_id.get(chat.id)
                 if peer is not None:
-                    online = await self.kernel.cache.exists(f"online:user:{peer.id}")
+                    online = online_by_user_id.get(peer.id, False)
             items.append(
                 ChatListItem(
                     id=chat.id,
@@ -186,11 +275,7 @@ class ChatService:
                     ),
                     online=online,
                     online_status=online_status(peer, online) if peer else None,
-                    latest_message=(
-                        await self.serialize_message(latest_by_chat[chat.id])
-                        if chat.id in latest_by_chat
-                        else None
-                    ),
+                    latest_message=latest_response_by_chat.get(chat.id),
                     updated_at=chat.updated_at,
                 )
             )
@@ -206,22 +291,6 @@ class ChatService:
             )
         )
         return await self._cache_chat_list(items)
-
-    async def _chat_users(self, chats: list[Chat]) -> dict[int, User]:
-        direct_chat_ids = [chat.id for chat in chats if chat.type == "direct"]
-        if not direct_chat_ids:
-            return {}
-        member_rows = (
-            await self.session.execute(
-                select(ChatMember.chat_id, User)
-                .join(User, User.id == ChatMember.user_id)
-                .where(
-                    ChatMember.chat_id.in_(direct_chat_ids),
-                    ChatMember.user_id != self.user.id,
-                )
-            )
-        ).all()
-        return {chat_id: user for chat_id, user in member_rows}
 
     async def create_direct(self, target_user_id: int) -> ChatListItem:
         if target_user_id == self.user.id:
@@ -301,36 +370,41 @@ class ChatService:
         limit: int,
     ) -> MessagePage:
         await self.get_chat(chat_id)
+        cache_key = self._message_page_cache_key(chat_id, self.user.id)
+        cache_first_page = before_id is None and limit == MESSAGE_PAGE_CACHE_LIMIT
+        if cache_first_page:
+            cached = await self.kernel.cache.get(cache_key)
+            if isinstance(cached, dict):
+                try:
+                    return MessagePage.model_validate(cached)
+                except ValidationError:
+                    await self.kernel.cache.delete(cache_key)
+
         statement = select(Message).where(Message.chat_id == chat_id)
+        statement = statement.where(self._not_deleted_for_user())
         if before_id is not None:
             statement = statement.where(Message.id < before_id)
-        selected: list[Message] = []
-        cursor = before_id
-        has_more = False
-        while len(selected) <= limit:
-            batch_statement = statement.order_by(Message.id.desc()).limit(limit + 1)
-            if cursor is not None:
-                batch_statement = batch_statement.where(Message.id < cursor)
-            batch = list((await self.session.scalars(batch_statement)).all())
-            if not batch:
-                break
-            cursor = batch[-1].id
-            selected.extend(
-                message
-                for message in batch
-                if self.user.id not in (message.deleted_for_users or [])
-            )
-            if len(selected) > limit:
-                has_more = True
-                break
-            if len(batch) < limit + 1:
-                break
+        selected = list(
+            (
+                await self.session.scalars(
+                    statement.order_by(Message.id.desc()).limit(limit + 1)
+                )
+            ).all()
+        )
+        has_more = len(selected) > limit
         selected = selected[:limit]
         selected.reverse()
-        return MessagePage(
-            messages=[await self.serialize_message(message) for message in selected],
+        response = MessagePage(
+            messages=await self.serialize_messages(selected),
             has_more=has_more,
         )
+        if cache_first_page:
+            await self.kernel.cache.set(
+                cache_key,
+                response.model_dump(mode="json"),
+                ttl=MESSAGE_PAGE_CACHE_TTL_SECONDS,
+            )
+        return response
 
     async def send_message(
         self,
@@ -403,7 +477,7 @@ class ChatService:
         await self.session.refresh(message)
         response = await self.serialize_message(message, reply=reply)
         recipients = await self.participant_ids(chat)
-        await self._invalidate_chat_lists(recipients)
+        await self._invalidate_chat_data(chat.id, recipients)
         event = {"type": "chat.message.new", "message": response.model_dump(mode="json")}
         await self.kernel.ws_manager.send_to_many(recipients, event)
         await self.kernel.event_bus.emit(
@@ -434,7 +508,7 @@ class ChatService:
         response = await self.serialize_message(message)
         chat = await self.get_chat(message.chat_id)
         recipients = await self.participant_ids(chat)
-        await self._invalidate_chat_lists(recipients)
+        await self._invalidate_chat_data(chat.id, recipients)
         await self.kernel.ws_manager.send_to_many(
             recipients,
             {"type": "chat.message.edited", "message": response.model_dump(mode="json")},
@@ -453,7 +527,7 @@ class ChatService:
                 deleted_for.append(self.user.id)
                 message.deleted_for_users = deleted_for
                 await self.session.commit()
-            await self._invalidate_chat_lists((self.user.id,))
+            await self._invalidate_chat_data(message.chat_id, (self.user.id,))
             return {"ok": True, "scope": "me", "message_id": message.id}
         if message.sender_id != self.user.id:
             raise HTTPException(
@@ -466,7 +540,7 @@ class ChatService:
         await self.session.commit()
         chat = await self.get_chat(message.chat_id)
         recipients = await self.participant_ids(chat)
-        await self._invalidate_chat_lists(recipients)
+        await self._invalidate_chat_data(chat.id, recipients)
         await self.kernel.ws_manager.send_to_many(
             recipients,
             {
@@ -486,6 +560,42 @@ class ChatService:
     ) -> MessageResponse:
         if reply is None and message.reply_to_id is not None:
             reply = await self.session.get(Message, message.reply_to_id)
+        return self._message_response(message, reply)
+
+    async def serialize_messages(
+        self,
+        messages: list[Message],
+    ) -> list[MessageResponse]:
+        reply_ids = {
+            message.reply_to_id
+            for message in messages
+            if message.reply_to_id is not None
+        }
+        replies_by_id = (
+            {
+                reply.id: reply
+                for reply in (
+                    await self.session.scalars(
+                        select(Message).where(Message.id.in_(reply_ids))
+                    )
+                ).all()
+            }
+            if reply_ids
+            else {}
+        )
+        return [
+            self._message_response(
+                message,
+                replies_by_id.get(message.reply_to_id),
+            )
+            for message in messages
+        ]
+
+    @staticmethod
+    def _message_response(
+        message: Message,
+        reply: Message | None,
+    ) -> MessageResponse:
         reply_summary = None
         if reply is not None:
             reply_summary = ReplySummary(
