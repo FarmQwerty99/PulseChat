@@ -26,7 +26,7 @@ FILE_TYPES: dict[str, dict[str, tuple[int, str]]] = {
         "video/webm": (MAX_VIDEO_BYTES, ".webm"),
     },
     "voice": {
-        "audio/webm": (MAX_VOICE_BYTES, ".webm"),
+        "audio/webm": (MAX_VOICE_BYTES, ".weba"),
         "audio/ogg": (MAX_VOICE_BYTES, ".ogg"),
         "audio/mp4": (MAX_VOICE_BYTES, ".m4a"),
         "audio/mpeg": (MAX_VOICE_BYTES, ".mp3"),

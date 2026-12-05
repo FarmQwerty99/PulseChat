@@ -85,6 +85,7 @@ async def send_message(
         payload.content,
         message_type=payload.message_type,
         media_url=payload.media_url,
+        media_meta=payload.media_meta,
         reply_to_id=payload.reply_to_id,
         background_tasks=background_tasks,
     )
@@ -174,6 +175,7 @@ async def chat_events(
                             "content": payload.get("content", ""),
                             "message_type": payload.get("message_type", "text"),
                             "media_url": payload.get("media_url"),
+                            "media_meta": payload.get("media_meta"),
                             "reply_to_id": payload.get("reply_to_id"),
                         }
                     )
@@ -183,6 +185,7 @@ async def chat_events(
                         request_data.content,
                         message_type=request_data.message_type,
                         media_url=request_data.media_url,
+                        media_meta=request_data.media_meta,
                         reply_to_id=request_data.reply_to_id,
                     )
                     await websocket.send_json(

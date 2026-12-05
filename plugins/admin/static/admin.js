@@ -1,5 +1,5 @@
 const TOKEN_KEY = "pulsechat_access_token";
-const ADMIN_ROLES = new Set(["admin", "moderator", "superadmin"]);
+const ADMIN_ROLES = new Set(["admin", "moderator"]);
 const ROLE_LABELS = {
   user: "Пользователь",
   moderator: "Модератор",
@@ -14,15 +14,13 @@ const REASON_LABELS = {
 };
 
 let currentUser = null;
-let sidebarButton = null;
-let mobileButton = null;
-let sidebarCleanup = null;
 let adminDialog = null;
 let adminRefreshTimer = null;
 let userSearchTimer = null;
 let userSearchSequence = 0;
 let messageObserver = null;
 let currentUserToken = null;
+let rejectedAuthorizationToken = null;
 
 function readToken() {
   try {
@@ -93,29 +91,70 @@ function pluralize(count, forms) {
   return forms[2];
 }
 
-function registerButtons() {
-  if (!sidebarCleanup) {
-    sidebarButton = document.createElement("button");
-    sidebarButton.type = "button";
-    sidebarButton.className = "admin-nav-button";
-    sidebarButton.dataset.adminOpen = "";
-    sidebarButton.innerHTML = '<span class="admin-nav-shield" aria-hidden="true">⬡</span><span>Модерация</span><span class="admin-nav-badge" data-admin-badge hidden></span>';
-    sidebarCleanup = window.PulseCore.registerSlot("sidebar-tabs", sidebarButton, { order: 20 });
+function syncSettingsModerationEntry(dialog = document.querySelector(".auth-profile")) {
+  if (!dialog) return;
+  const allowed = Boolean(currentUser && ADMIN_ROLES.has(currentUser.global_role));
+  const existingTab = dialog.querySelector('[data-profile-tab="moderation"]');
+  const existingPanel = dialog.querySelector('[data-profile-panel="moderation"]');
+  if (!allowed) {
+    existingTab?.remove();
+    existingPanel?.remove();
+    return;
   }
-  if (!mobileButton) {
-    mobileButton = document.createElement("button");
-    mobileButton.type = "button";
-    mobileButton.className = "admin-mobile-trigger";
-    mobileButton.dataset.adminOpen = "";
-    mobileButton.textContent = "Модерация";
-    mobileButton.setAttribute("aria-label", "Открыть панель модерации");
-    document.body.append(mobileButton);
-  }
+  if (existingTab && existingPanel) return;
+
+  const tabs = dialog.querySelector(".auth-profile-tabs");
+  const footer = dialog.querySelector(".auth-profile-footer");
+  if (!tabs || !footer) return;
+  const tab = document.createElement("button");
+  tab.type = "button";
+  tab.className = "auth-profile-tab admin-settings-tab";
+  tab.dataset.profileTab = "moderation";
+  tab.setAttribute("role", "tab");
+  tab.setAttribute("aria-selected", "false");
+  tab.append(document.createTextNode("Модерация"));
+  const badge = document.createElement("span");
+  badge.className = "admin-settings-badge";
+  badge.dataset.adminBadge = "";
+  badge.hidden = true;
+  tab.append(badge);
+  tab.addEventListener("click", () => activateSettingsTab(dialog, "moderation"));
+
+  const panel = document.createElement("section");
+  panel.className = "auth-profile-panel admin-settings-panel";
+  panel.dataset.profilePanel = "moderation";
+  panel.hidden = true;
+  const eyebrow = document.createElement("p");
+  eyebrow.className = "auth-eyebrow";
+  eyebrow.textContent = "УПРАВЛЕНИЕ СООБЩЕСТВОМ";
+  const heading = document.createElement("h3");
+  heading.textContent = "Панель модерации";
+  const description = document.createElement("p");
+  description.textContent = "Просматривайте жалобы, управляйте пользователями и проверяйте журнал аудита.";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "admin-settings-open";
+  button.textContent = "Открыть панель управления";
+  button.addEventListener("click", () => {
+    window.PulseCore.closeModal();
+    openAdminPanel();
+  });
+  panel.append(eyebrow, heading, description, button);
+  tabs.append(tab);
+  footer.before(panel);
 }
 
-function setModeratorVisibility(visible) {
-  if (sidebarButton) sidebarButton.hidden = !visible;
-  if (mobileButton) mobileButton.hidden = !visible;
+function activateSettingsTab(dialog, selectedTab) {
+  for (const panel of dialog.querySelectorAll("[data-profile-panel]")) {
+    const active = panel.dataset.profilePanel === selectedTab;
+    panel.hidden = !active;
+    panel.classList.toggle("is-active", active);
+  }
+  for (const tab of dialog.querySelectorAll("[data-profile-tab]")) {
+    const active = tab.dataset.profileTab === selectedTab;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
 }
 
 async function refreshAuthorization() {
@@ -123,65 +162,48 @@ async function refreshAuthorization() {
   if (!token) {
     currentUser = null;
     currentUserToken = null;
-    setModeratorVisibility(false);
+    rejectedAuthorizationToken = null;
+    syncSettingsModerationEntry();
+    if (adminDialog) closeDialog(adminDialog);
+    return;
+  }
+  if (rejectedAuthorizationToken && rejectedAuthorizationToken !== token) {
+    rejectedAuthorizationToken = null;
+  }
+  if (rejectedAuthorizationToken === token) {
+    currentUser = null;
+    syncSettingsModerationEntry();
     if (adminDialog) closeDialog(adminDialog);
     return;
   }
 
-  if (currentUserToken !== token) {
+  const authState = window.PulseAuth?.getState?.();
+  if (!authState?.ready || authState.token !== token) {
     currentUser = null;
     currentUserToken = null;
-    setModeratorVisibility(false);
+    syncSettingsModerationEntry();
     if (adminDialog) closeDialog(adminDialog);
-  } else if (currentUser) {
-    const visible = ADMIN_ROLES.has(currentUser.global_role);
-    setModeratorVisibility(visible);
-    if (visible) {
-      refreshReportBadge().catch((error) => {
-        if ([401, 403].includes(error.status) && readToken() === token) {
-          currentUser = null;
-          setModeratorVisibility(false);
-          if (adminDialog) closeDialog(adminDialog);
-        } else {
-          console.error("Unable to refresh the pending report count", error);
-        }
-      });
-    } else if (adminDialog) {
-      closeDialog(adminDialog);
-    }
-    return;
-  } else if (currentUserToken === token) {
     return;
   }
+  if (currentUserToken === token && !currentUser) return;
 
-  try {
-    const user = await api("/api/auth/me");
-    if (readToken() !== token) return;
-    currentUser = user;
-    currentUserToken = token;
-    const visible = ADMIN_ROLES.has(user.global_role);
-    setModeratorVisibility(visible);
-    if (visible) {
-      refreshReportBadge().catch((error) => {
-        if ([401, 403].includes(error.status) && readToken() === token) {
-          currentUser = null;
-          setModeratorVisibility(false);
-          if (adminDialog) closeDialog(adminDialog);
-        } else {
-          console.error("Unable to refresh the pending report count", error);
-        }
-      });
-    }
-    else if (adminDialog) closeDialog(adminDialog);
-  } catch (error) {
-    if ([401, 403].includes(error.status)) {
-      currentUser = null;
-      currentUserToken = token;
-      setModeratorVisibility(false);
-      if (adminDialog) closeDialog(adminDialog);
-    } else {
-      console.error("Unable to verify the current moderation role", error);
-    }
+  currentUser = authState.user;
+  currentUserToken = token;
+  const visible = Boolean(currentUser && ADMIN_ROLES.has(currentUser.global_role));
+  syncSettingsModerationEntry();
+  if (visible) {
+    refreshReportBadge().catch((error) => {
+      if ([401, 403].includes(error.status) && readToken() === token) {
+        currentUser = null;
+        rejectedAuthorizationToken = token;
+        syncSettingsModerationEntry();
+        if (adminDialog) closeDialog(adminDialog);
+      } else {
+        console.error("Unable to refresh the pending report count", error);
+      }
+    });
+  } else if (adminDialog) {
+    closeDialog(adminDialog);
   }
 }
 
@@ -547,15 +569,33 @@ function reportMarkup(messageId, peer) {
 }
 
 function initialize() {
-  if (!window.PulseCore || !document.querySelector('[data-slot="sidebar-tabs"]')) return;
-  registerButtons();
+  if (!window.PulseCore) return;
   attachReportActions();
-  document.addEventListener("click", (event) => {
-    const openButton = event.target.closest("[data-admin-open]");
-    if (openButton) {
-      openAdminPanel();
-      return;
+  document.addEventListener("pulsechat:auth-state", () => {
+    refreshAuthorization().catch((error) => {
+      console.error("Unable to refresh the moderation role", error);
+    });
+  });
+  document.addEventListener("pulsechat:settings-opened", () => {
+    const authState = window.PulseAuth?.getState?.();
+    if (
+      authState?.ready &&
+      authState.token === readToken() &&
+      rejectedAuthorizationToken !== authState.token
+    ) {
+      currentUser = authState.user;
+      currentUserToken = readToken();
+    } else {
+      currentUser = null;
     }
+    syncSettingsModerationEntry();
+    if (currentUser && ADMIN_ROLES.has(currentUser.global_role)) {
+      refreshReportBadge().catch((error) => {
+        console.error("Unable to refresh the pending report count", error);
+      });
+    }
+  });
+  document.addEventListener("click", (event) => {
     const reportButton = event.target.closest("[data-admin-report]");
     if (reportButton) {
       openReportDialog(Number(reportButton.dataset.messageId)).catch(showError);

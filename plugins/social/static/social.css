@@ -1,21 +1,28 @@
 .social-open-button {
   position: relative;
-  display: inline-flex;
+  display: inline-grid;
   align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 0 9px;
+  justify-items: center;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
   border: 1px solid #343044;
   border-radius: 8px;
   background: #1b1926;
   color: #c9c0ff;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 16px;
   transition: background .2s ease, border-color .2s ease;
 }
 .social-open-button:hover { border-color: #5b4f8d; background: #242135; }
 .social-open-button > span:first-child { font-size: 15px; }
+.social-open-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .social-request-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
   display: inline-grid;
   min-width: 17px;
   height: 17px;

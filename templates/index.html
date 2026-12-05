@@ -18,57 +18,39 @@
         document.documentElement.classList.add("pre-auth-lock");
       }
     </script>
-    <title>{{ app_name }}</title>
+    <title>PulseChat</title>
     <link rel="stylesheet" href="/static/css/core.css">
     <script type="module" src="/static/js/core.js"></script>
   </head>
   <body class="app-initializing auth-locked">
     <div class="app-shell">
       <header class="topbar">
-        <a class="brand" href="/" aria-label="{{ app_name }}">
+        <a class="brand" href="/" aria-label="PulseChat">
           <span class="brand-mark" aria-hidden="true">P</span>
           <span class="brand-name">Pulse<span>Chat</span></span>
-          <span class="brand-tag">CORE</span>
         </a>
-        <div class="topbar-status">
-          <span class="connection-dot" aria-hidden="true"></span>
-          <span id="system-label">Проверяем систему</span>
-        </div>
         <button class="profile-button" type="button" aria-label="Профиль">PC</button>
       </header>
 
-      <section id="degradation-banners" class="banner-bar" aria-live="polite" aria-label="Статус системы"></section>
-
       <main class="workspace">
         <aside class="sidebar">
-          <div class="sidebar-heading">
-            <div>
-              <p class="eyebrow">Рабочее пространство</p>
-              <h1>Сообщения</h1>
-            </div>
-            <div class="slot-actions">
-              <div data-slot="sidebar-header-actions" aria-label="Действия списка"></div>
-              <button class="icon-button" type="button" aria-label="Новое сообщение">+</button>
-            </div>
+          <div class="sidebar-control-row">
+            <label class="search-box">
+              <span aria-hidden="true">⌕</span>
+              <input type="search" placeholder="Поиск" aria-label="Поиск">
+            </label>
+            <div data-slot="sidebar-header-actions" aria-label="Друзья"></div>
+            <button class="icon-button" type="button" aria-label="Новое сообщение" title="Новое сообщение">+</button>
           </div>
-          <label class="search-box">
-            <span aria-hidden="true">⌕</span>
-            <input type="search" placeholder="Поиск" aria-label="Поиск">
-            <kbd>⌘ K</kbd>
-          </label>
-          <div data-slot="sidebar-tabs" class="sidebar-tabs" aria-label="Фильтры бесед"></div>
-          <div class="section-label"><span>Недавние</span><button type="button" class="quiet-button">•••</button></div>
           <div data-slot="chat-list-container" class="chat-list-container">
             <div class="empty-list" data-slot-empty>
               <div class="empty-icon" aria-hidden="true">✦</div>
               <p>Ваши беседы появятся здесь</p>
-              <span>Ядро готово к подключению модулей</span>
+              <span>Найдите друзей и начните общение</span>
             </div>
           </div>
-         <div class="sidebar-footer">
-            <span class="avatar avatar-indigo">PC</span>
-            <div class="user-meta"><strong>PulseChat</strong><span id="sidebar-runtime-status">Проверка ядра...</span></div>
-            <button class="quiet-button" type="button" aria-label="Настройки">⚙</button>
+          <div class="sidebar-footer">
+            <button class="quiet-button" type="button" aria-label="Настройки" data-settings-open>⚙</button>
           </div>
         </aside>
 
@@ -78,17 +60,15 @@
               <div class="welcome-orbit orbit-one"></div>
               <div class="welcome-orbit orbit-two"></div>
               <div class="welcome-icon" aria-hidden="true"><span>✦</span></div>
-              <p class="eyebrow">Модульное ядро · {{ app_name }}</p>
+              <p class="eyebrow">PulseChat</p>
               <h2>Всё начинается<br>с разговора.</h2>
-              <p class="welcome-copy">Надёжная основа для общения. Плагины подключаются независимо — даже если один модуль недоступен, остальные продолжают работать.</p>
+              <p class="welcome-copy">Выберите беседу или найдите друзей, чтобы начать общение.</p>
               <div class="welcome-actions">
-                <button class="primary-button" type="button" data-toast="Создание бесед появится вместе с модулем сообщений">Начать беседу <span>↗</span></button>
-                <span class="secure-note"><span>●</span> Система защищена</span>
+                <button class="primary-button" type="button">Найти друзей <span>↗</span></button>
               </div>
             </div>
           </div>
           <div data-slot="chat-input-tools" class="chat-input-tools" aria-label="Инструменты сообщения"></div>
-          <div class="conversation-bottom"><span>Надёжное ядро для вашей команды</span><span>v<span id="app-version">—</span></span></div>
         </section>
       </main>
     </div>

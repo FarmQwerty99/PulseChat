@@ -338,6 +338,7 @@
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, #ad9dfd, #6fcdb0);
+  transition: width .04s linear;
 }
 
 .media-voice-times {
@@ -363,6 +364,7 @@
   width: 140px;
   height: 140px;
   object-fit: contain;
+  cursor: zoom-in;
 }
 
 .chat-sticker-time {
@@ -386,6 +388,25 @@
   backdrop-filter: blur(10px);
   overscroll-behavior: contain;
 }
+
+.media-sticker-lightbox {
+  position: fixed;
+  z-index: 10021;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: #07080ddf;
+  backdrop-filter: blur(10px);
+  overscroll-behavior: contain;
+}
+
+.media-sticker-lightbox[hidden] { display: none; }
+.media-sticker-lightbox-content { position: relative; display: flex; width: min(460px, 100%); flex-direction: column; align-items: center; gap: 13px; padding: 28px 22px 22px; border: 1px solid #343747; border-radius: 17px; background: #14161f; box-shadow: 0 24px 80px #000b; }
+.media-sticker-lightbox-close { position: absolute; top: 8px; right: 9px; display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid #373a49; border-radius: 9px; background: #1d202a; color: #d7d9e2; cursor: pointer; font-size: 21px; }
+.media-sticker-lightbox-image { width: min(62vw, 290px); height: min(62vw, 290px); object-fit: contain; }
+.media-sticker-lightbox-caption { margin: 0; color: #9298a8; font-size: 11px; }
+.media-sticker-lightbox-content .media-primary-button { min-height: 36px; }
 
 body.media-lightbox-open {
   overflow: hidden;

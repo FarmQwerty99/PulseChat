@@ -20,6 +20,10 @@ let replyTarget = null;
 let editingMessageId = null;
 let tokenPoll = null;
 let chatListRefreshTimer = null;
+let openMessageMenu = null;
+let openMessageMenuTrigger = null;
+let messageMenuCloseTimer = null;
+let closingMessageMenu = null;
 
 function getToken() {
   try {
@@ -93,13 +97,13 @@ function registerViews() {
       <div class="chat-empty-state" data-chat-empty>
         <span class="chat-empty-mark" aria-hidden="true">✦</span>
         <h2>Выберите беседу</h2>
-        <p>Ваши личные сообщения и чат с Gemini будут здесь.</p>
+        <p>Выберите беседу, чтобы увидеть сообщения.</p>
       </div>
       <header class="chat-header" data-chat-header hidden>
         <div class="chat-header-user" data-chat-header-user></div>
         <div class="chat-header-actions">
           <span class="chat-header-status" data-chat-status></span>
-          <button type="button" class="chat-clear-ai" data-chat-clear-ai data-network-mutation hidden>Очистить контекст</button>
+          <button type="button" class="chat-clear-ai" data-chat-clear-ai data-network-mutation hidden>Очистить историю</button>
         </div>
       </header>
       <button type="button" class="chat-load-older" data-chat-load-older hidden>Загрузить предыдущие сообщения</button>
@@ -133,8 +137,25 @@ function bindUI() {
     if (chat) openChat(chat).catch(showError);
   });
   chatRoot?.addEventListener("click", (event) => {
+    const trigger = event.target.closest("[data-chat-menu-trigger]");
+    if (trigger) {
+      event.preventDefault();
+      event.stopPropagation();
+      const row = trigger.closest(".chat-message-row");
+      const menu = row?.querySelector(".chat-message-actions");
+      if (menu === openMessageMenu) closeMessageMenu();
+      else if (row && menu) openMessageActions(menu, trigger, row);
+      return;
+    }
+
+    const actionMenu = event.target.closest(".chat-message-actions");
+    if (actionMenu && event.target.closest("[data-admin-report]")) {
+      closeMessageMenu();
+      return;
+    }
     const button = event.target.closest("[data-chat-action]");
     if (!button) return;
+    closeMessageMenu();
     const action = button.dataset.chatAction;
     if (action === "reply") {
       setReplyTarget(Number(button.dataset.messageId));
@@ -152,6 +173,32 @@ function bindUI() {
       loadOlderMessages().catch(showError);
     }
   });
+  chatRoot?.addEventListener("contextmenu", (event) => {
+    const row = event.target.closest(".chat-message-row");
+    const menu = row?.querySelector(".chat-message-actions");
+    const trigger = row?.querySelector("[data-chat-menu-trigger]");
+    if (!row || !menu || !trigger) return;
+    event.preventDefault();
+    openMessageActions(menu, trigger, row);
+  });
+  document.addEventListener("click", (event) => {
+    if (
+      openMessageMenu &&
+      !openMessageMenu.contains(event.target) &&
+      !openMessageMenuTrigger?.contains(event.target)
+    ) {
+      closeMessageMenu();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeMessageMenu();
+  });
+  chatRoot?.querySelector("[data-chat-messages]")?.addEventListener(
+    "scroll",
+    () => closeMessageMenu(),
+    { passive: true },
+  );
+  window.addEventListener("resize", () => closeMessageMenu(), { passive: true });
 
   chatRoot?.querySelector("[data-chat-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -168,6 +215,78 @@ function bindUI() {
       event.preventDefault();
       chatRoot.querySelector("[data-chat-form]").requestSubmit();
     }
+  });
+}
+
+function positionMessageMenu(menu, row) {
+  const container = chatRoot?.querySelector("[data-chat-messages]");
+  const anchor = row.querySelector(".chat-message-bubble, .chat-sticker-wrap");
+  if (!container || !anchor) return;
+
+  const rowRect = row.getBoundingClientRect();
+  const anchorRect = anchor.getBoundingClientRect();
+  const containerRect = container.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const padding = 8;
+  const leftBound = Math.max(padding, containerRect.left + padding);
+  const rightBound = Math.min(window.innerWidth - padding, containerRect.right - padding);
+  const topBound = Math.max(padding, containerRect.top + padding);
+  const bottomBound = Math.min(window.innerHeight - padding, containerRect.bottom - padding);
+  const belowTop = anchorRect.bottom + padding;
+  const aboveTop = anchorRect.top - menuRect.height - padding;
+  const top =
+    belowTop + menuRect.height <= bottomBound || aboveTop < topBound
+      ? Math.min(belowTop, bottomBound - menuRect.height)
+      : aboveTop;
+  const preferredLeft = row.classList.contains("is-mine")
+    ? anchorRect.right - menuRect.width
+    : anchorRect.left;
+  const left = Math.max(
+    leftBound,
+    Math.min(preferredLeft, rightBound - menuRect.width),
+  );
+  menu.style.left = `${left - rowRect.left}px`;
+  menu.style.top = `${top - rowRect.top}px`;
+  menu.style.transformOrigin =
+    `${top < anchorRect.top ? "bottom" : "top"} ${row.classList.contains("is-mine") ? "right" : "left"}`;
+}
+
+function closeMessageMenu(immediate = false) {
+  if (messageMenuCloseTimer) {
+    window.clearTimeout(messageMenuCloseTimer);
+    messageMenuCloseTimer = null;
+  }
+  if (closingMessageMenu) {
+    closingMessageMenu.hidden = true;
+    closingMessageMenu = null;
+  }
+  if (!openMessageMenu) return;
+  const menu = openMessageMenu;
+  openMessageMenu = null;
+  openMessageMenuTrigger?.setAttribute("aria-expanded", "false");
+  openMessageMenuTrigger = null;
+  menu.classList.remove("is-open");
+  if (immediate) {
+    menu.hidden = true;
+    return;
+  }
+  closingMessageMenu = menu;
+  messageMenuCloseTimer = window.setTimeout(() => {
+    menu.hidden = true;
+    closingMessageMenu = null;
+    messageMenuCloseTimer = null;
+  }, 170);
+}
+
+function openMessageActions(menu, trigger, row) {
+  closeMessageMenu(true);
+  menu.hidden = false;
+  openMessageMenu = menu;
+  openMessageMenuTrigger = trigger;
+  trigger.setAttribute("aria-expanded", "true");
+  positionMessageMenu(menu, row);
+  window.requestAnimationFrame(() => {
+    if (openMessageMenu === menu) menu.classList.add("is-open");
   });
 }
 
@@ -238,19 +357,29 @@ function renderMessage(message) {
   const row = document.createElement("article");
   row.className = `chat-message-row${mine ? " is-mine" : ""}${message.sender_type === "ai" ? " is-ai" : ""}`;
   row.dataset.messageId = String(message.id);
+  row.dataset.chatId = String(message.chat_id);
 
   const messageType = message.is_deleted_for_all ? "text" : message.msg_type || "text";
   if (messageType === "sticker" && message.media_url) {
     row.classList.add("is-sticker");
+    const stickerWrap = document.createElement("div");
+    stickerWrap.className = "chat-sticker-wrap";
     const sticker = document.createElement("img");
     sticker.className = "chat-sticker-image";
     sticker.src = message.media_url;
     sticker.alt = "Стикер";
     sticker.loading = "lazy";
+    sticker.dataset.mediaStickerLightbox = "";
+    sticker.dataset.chatId = String(message.chat_id);
+    sticker.tabIndex = 0;
+    sticker.setAttribute("role", "button");
+    sticker.setAttribute("aria-label", "Открыть стикер");
     const time = document.createElement("time");
     time.className = "chat-sticker-time";
     time.textContent = message.pending ? "Отправка..." : formatTime(message.created_at);
-    row.append(sticker, time);
+    stickerWrap.append(sticker);
+    row.append(stickerWrap, time);
+    appendMessageActions(row, stickerWrap, message, mine, messageType);
     return row;
   }
 
@@ -293,6 +422,10 @@ function renderMessage(message) {
     audio.src = message.media_url;
     audio.preload = "metadata";
     audio.dataset.voiceAudio = "";
+    const durationSeconds = Number(message.media_meta?.duration_seconds);
+    if (Number.isFinite(durationSeconds) && durationSeconds > 0) {
+      audio.dataset.durationSeconds = String(durationSeconds);
+    }
 
     const toggle = document.createElement("button");
     toggle.type = "button";
@@ -319,7 +452,10 @@ function renderMessage(message) {
     currentTime.textContent = "0:00";
     const duration = document.createElement("time");
     duration.dataset.voiceDuration = "";
-    duration.textContent = "0:00";
+    const wholeDuration = Math.floor(durationSeconds);
+    duration.textContent = Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? `${Math.floor(wholeDuration / 60)}:${String(wholeDuration % 60).padStart(2, "0")}`
+      : "0:00";
     times.append(currentTime, duration);
     details.append(track, times);
     player.append(toggle, details, audio);
@@ -348,33 +484,49 @@ function renderMessage(message) {
   metadata.append(time);
   bubble.append(metadata);
   row.append(bubble);
-
-  if (!message.pending && !message.is_deleted_for_all) {
-    const actions = document.createElement("div");
-    actions.className = "chat-message-actions";
-    const definitions = [
-      ["reply", "Ответить"],
-      ...(mine && messageType === "text" ? [["edit", "Редактировать"]] : []),
-      ["delete-me", "Удалить у себя"],
-      ...(mine ? [["delete-all", "Удалить у всех"]] : []),
-    ];
-    for (const [action, label] of definitions) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = label;
-      button.dataset.chatAction = action;
-      button.dataset.messageId = String(message.id);
-      if (action !== "reply") button.setAttribute("data-network-mutation", "");
-      actions.append(button);
-    }
-    row.append(actions);
-  }
+  appendMessageActions(row, bubble, message, mine, messageType);
   return row;
+}
+
+function appendMessageActions(row, anchor, message, mine, messageType) {
+  if (message.pending || message.is_deleted_for_all) return;
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "chat-message-menu-trigger";
+  trigger.dataset.chatMenuTrigger = "";
+  trigger.setAttribute("aria-label", "Действия с сообщением");
+  trigger.setAttribute("aria-haspopup", "menu");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.textContent = "⋮";
+  anchor.append(trigger);
+
+  const menu = document.createElement("div");
+  menu.className = "chat-message-actions";
+  menu.hidden = true;
+  menu.setAttribute("role", "menu");
+  const definitions = [
+    ["reply", "Ответить"],
+    ...(mine && messageType === "text" ? [["edit", "Редактировать"]] : []),
+    ["delete-me", "Удалить у себя"],
+    ...(mine ? [["delete-all", "Удалить у всех"]] : []),
+  ];
+  for (const [action, label] of definitions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.dataset.chatAction = action;
+    button.dataset.messageId = String(message.id);
+    button.setAttribute("role", "menuitem");
+    if (action !== "reply") button.setAttribute("data-network-mutation", "");
+    menu.append(button);
+  }
+  row.append(menu);
 }
 
 function renderMessages({ scrollToBottom = false } = {}) {
   const container = chatRoot?.querySelector("[data-chat-messages]");
   if (!container) return;
+  closeMessageMenu(true);
   container.replaceChildren(...messages.map(renderMessage));
   if (scrollToBottom) container.scrollTop = container.scrollHeight;
 }
@@ -790,6 +942,7 @@ async function sendMediaMessage(
   mediaUrl,
   content = "",
   targetChatId = activeChat?.id,
+  mediaMeta = null,
 ) {
   if (!targetChatId) throw new Error("Сначала выберите беседу.");
   const ownerToken = getToken();
@@ -802,7 +955,7 @@ async function sendMediaMessage(
     content,
     msg_type: messageType,
     media_url: mediaUrl,
-    media_meta: null,
+    media_meta: mediaMeta,
     reply_to_id: replyTarget?.id || null,
     reply_to: null,
     is_edited: false,
@@ -827,6 +980,7 @@ async function sendMediaMessage(
         content,
         message_type: messageType,
         media_url: mediaUrl,
+        media_meta: mediaMeta,
         reply_to_id: optimistic.reply_to_id,
       },
     });
@@ -924,27 +1078,36 @@ function handleSocketMessage(event) {
       upsertMessage(payload.message);
       renderMessages();
     }
-  } else if (payload.type === "chat.message.deleted" && payload.scope === "all") {
+  } else if (
+    payload.type === "chat.message.deleted" &&
+    ["all", "me"].includes(payload.scope)
+  ) {
     const listedChat = chatItems.find((item) => item.id === payload.chat_id);
     if (listedChat?.latest_message?.id === payload.message_id) {
       scheduleChatListRefresh();
     }
     if (activeChat?.id === payload.chat_id) {
-      const message = messages.find((item) => item.id === payload.message_id);
-      if (message) {
-        message.content = payload.content;
-        message.is_deleted_for_all = true;
-        rememberActiveChat();
-        renderMessages();
+      if (payload.scope === "me") {
+        messages = messages.filter((message) => message.id !== payload.message_id);
+      } else {
+        const message = messages.find((item) => item.id === payload.message_id);
+        if (message) {
+          message.content = payload.content;
+          message.is_deleted_for_all = true;
+        }
       }
+      rememberActiveChat();
+      renderMessages();
     }
     const cached = chatHistoryCache.get(payload.chat_id);
     if (cached) {
-      const deleted = cached.messages.map((message) =>
-        message.id === payload.message_id
-          ? { ...message, content: payload.content, is_deleted_for_all: true }
-          : message,
-      );
+      const deleted = payload.scope === "me"
+        ? cached.messages.filter((message) => message.id !== payload.message_id)
+        : cached.messages.map((message) =>
+            message.id === payload.message_id
+              ? { ...message, content: payload.content, is_deleted_for_all: true }
+              : message,
+          );
       chatHistoryCache.set(payload.chat_id, { ...cached, messages: deleted });
     }
   } else if (payload.type === "chat.typing" && activeChat?.id === payload.chat_id) {
@@ -1048,10 +1211,10 @@ async function bootstrap() {
   const token = getToken();
   if (!token) return;
   const [user, result] = await Promise.all([
-    api("/api/auth/me"),
+    waitForAuthUser(token),
     loadChatList(),
   ]);
-  if (getToken() !== token) return;
+  if (!user || getToken() !== token) return;
   currentUserId = user.id;
   chatItems = result;
   rememberChatList();
@@ -1068,6 +1231,27 @@ async function bootstrap() {
       activeChat = refreshed;
     }
   }
+}
+
+function waitForAuthUser(token) {
+  const getState = () => window.PulseAuth?.getState?.();
+  const currentState = getState();
+  if (currentState?.ready) {
+    return Promise.resolve(currentState.token === token ? currentState.user : null);
+  }
+  return new Promise((resolve) => {
+    let timeout = null;
+    const finish = () => {
+      document.removeEventListener("pulsechat:auth-state", finish);
+      if (timeout) window.clearTimeout(timeout);
+      const state = getState();
+      resolve(state?.ready && state.token === token ? state.user : null);
+    };
+    document.addEventListener("pulsechat:auth-state", finish);
+    timeout = window.setTimeout(finish, 5000);
+    const latestState = getState();
+    if (latestState?.ready) finish();
+  });
 }
 
 function initialize() {

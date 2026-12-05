@@ -55,13 +55,9 @@ function sanitizeFragment(fragment) {
 
 class SystemKernelClient {
   constructor() {
-    this.version = null;
-    this.bannerBar = document.querySelector("#degradation-banners");
     this.toastRegion = document.querySelector("#toast-region");
     this.modalRoot = document.querySelector("#modals-root");
     this.pollTimer = null;
-    this.pluginBanners = new Map();
-    this.updateBanner = null;
     this.loadedAssets = new Map();
     this.modalOverlay = null;
     this.modalPreviousFocus = null;
@@ -85,47 +81,7 @@ class SystemKernelClient {
     });
     if (!response.ok) throw new Error(`System status returned ${response.status}`);
     const status = await response.json();
-    this.renderStatus(status);
     await this.loadPluginAssets(status);
-  }
-
-renderStatus(status) {
-    const currentVersion = String(status.app_version ?? "unknown");
-    document.querySelector("#app-version").textContent = currentVersion;
-
-    const isProd = status.env === "production";
-    const dbName = status.database_backend === "postgresql" ? "PostgreSQL" : "SQLite";
-    const cacheName = status.cache?.status === "online" ? "Redis" : "Memory";
-    const storageOk = status.storage?.status === "online" || status.storage === "online";
-
-    const topLabel = `${isProd ? "Production" : "Local"} • ${dbName} + ${cacheName}`;
-    const labelEl = document.querySelector("#system-label");
-    if (labelEl) {
-      labelEl.textContent = topLabel;
-      labelEl.title = `БД: ${status.database ?? dbName} | Кэш: ${status.cache?.status ?? cacheName} | Storage: ${storageOk ? "online" : "local"}`;
-    }
-
-    const sidebarStatusEl = document.querySelector("#sidebar-runtime-status");
-    if (sidebarStatusEl) {
-      sidebarStatusEl.textContent = isProd
-        ? `${dbName} • ${cacheName}`
-        : `Локальный стенд (${dbName})`;
-    }
-
-    if (this.version !== null && this.version !== currentVersion) this.showUpdateBanner();
-    this.version = currentVersion;
-
-    const plugins = status.plugins ?? {};
-    for (const [name, plugin] of Object.entries(plugins)) {
-      if (plugin.status === "offline" || plugin.status === "degraded") {
-        this.showPluginBanner(name, plugin);
-      } else {
-        this.removePluginBanner(name);
-      }
-    }
-    for (const name of this.pluginBanners.keys()) {
-      if (!(name in plugins)) this.removePluginBanner(name);
-    }
   }
 
   async loadPluginAssets(status) {
@@ -225,90 +181,6 @@ renderStatus(status) {
         slot.classList.remove("has-plugin-items");
       }
     };
-  }
-
-  showPluginBanner(name, plugin) {
-    let banner = this.pluginBanners.get(name);
-    if (!banner) {
-      banner = this.createBanner();
-      banner.classList.add("banner-warning");
-      this.pluginBanners.set(name, banner);
-    }
-    const content = banner.querySelector(".banner-content");
-    const title = document.createElement("div");
-    title.className = "banner-title";
-    const moduleTitle = plugin.title || name;
-    title.textContent = `${moduleTitle}: модуль временно недоступен — часть функций приостановлена`;
-    const detail = document.createElement("div");
-    detail.className = "banner-detail";
-    detail.hidden = true;
-    detail.textContent = plugin.error_message || "Модуль работает в ограниченном режиме.";
-    content.replaceChildren(title, detail);
-    const toggle = banner.querySelector(".banner-toggle");
-    toggle.hidden = !plugin.error_message;
-    toggle.onclick = () => {
-      detail.hidden = !detail.hidden;
-      toggle.textContent = detail.hidden ? "Подробнее" : "Свернуть";
-    };
-    toggle.textContent = "Подробнее";
-    banner.dataset.status = plugin.status;
-  }
-
-  removePluginBanner(name) {
-    const banner = this.pluginBanners.get(name);
-    if (!banner) return;
-    this.dismissBanner(banner);
-    this.pluginBanners.delete(name);
-  }
-
-  showUpdateBanner() {
-    if (this.updateBanner) return;
-    const banner = this.createBanner();
-    banner.classList.add("banner-update");
-    banner.querySelector(".banner-icon").textContent = "↻";
-    banner.querySelector(".banner-title").textContent =
-      "Доступно обновление платформы — нажмите, чтобы обновить";
-    banner.querySelector(".banner-detail").remove();
-    banner.querySelector(".banner-toggle").remove();
-    banner.addEventListener("click", () => window.location.reload(), { once: true });
-    this.updateBanner = banner;
-  }
-
-  createBanner() {
-    const banner = document.createElement("div");
-    banner.className = "banner is-entering";
-    const icon = document.createElement("span");
-    icon.className = "banner-icon";
-    icon.textContent = "!";
-    const content = document.createElement("div");
-    content.className = "banner-content";
-    const title = document.createElement("div");
-    title.className = "banner-title";
-    const detail = document.createElement("div");
-    detail.className = "banner-detail";
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "banner-toggle";
-    toggle.textContent = "Подробнее";
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "banner-close";
-    close.setAttribute("aria-label", "Скрыть уведомление");
-    close.textContent = "×";
-    close.addEventListener("click", (event) => {
-      event.stopPropagation();
-      this.dismissBanner(banner);
-    });
-    content.append(title, detail);
-    banner.append(icon, content, toggle, close);
-    this.bannerBar.append(banner);
-    requestAnimationFrame(() => banner.classList.remove("is-entering"));
-    return banner;
-  }
-
-  dismissBanner(banner) {
-    banner.classList.add("is-hidden");
-    window.setTimeout(() => banner.remove(), 350);
   }
 
   toast(message, { duration = 5000 } = {}) {
@@ -639,7 +511,6 @@ window.PulseCore = {
 document.addEventListener("DOMContentLoaded", () => {
   kernel.start().catch((error) => {
     console.error("Initial system status request failed", error);
-    document.querySelector("#system-label").textContent = "Не удалось получить статус";
   });
   document.querySelectorAll("[data-toast]").forEach((button) => {
     button.addEventListener("click", () => kernel.toast(button.dataset.toast));

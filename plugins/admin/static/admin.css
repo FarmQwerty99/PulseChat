@@ -1,23 +1,10 @@
-.admin-nav-button {
-  display: inline-flex;
-  min-height: 31px;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 9px;
-  border: 1px solid #343147;
-  border-radius: 8px;
-  background: #1b1927;
-  color: #c9c0ff;
-  cursor: pointer;
-  font-size: 10px;
-  font-weight: 650;
-  transition: background .18s ease, border-color .18s ease;
-}
-.admin-nav-button:hover { border-color: #5a4f86; background: #252136; }
-.admin-nav-button[hidden], .admin-mobile-trigger[hidden] { display: none !important; }
-.admin-nav-shield { color: #a99aff; font-size: 15px; }
-.admin-nav-badge { display: inline-grid; min-width: 17px; height: 17px; place-items: center; padding: 0 4px; border-radius: 9px; background: #9e4d72; color: #fff; font-size: 9px; font-weight: 800; }
-.admin-mobile-trigger { position: fixed; z-index: 45; right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); display: none; padding: 10px 13px; border: 1px solid #6f5dc8; border-radius: 10px; background: linear-gradient(140deg, #342c54, #241f36); box-shadow: 0 10px 30px #0008; color: #e4ddff; font-size: 11px; font-weight: 700; }
+.admin-settings-panel { padding: 16px 2px 2px; }
+.admin-settings-panel h3 { margin: 0; color: #e7e5ef; font: 700 17px "Manrope", sans-serif; }
+.admin-settings-panel > p:not(.auth-eyebrow) { margin: 8px 0 16px; color: #969bab; font-size: 11px; line-height: 1.7; }
+.admin-settings-open { min-height: 38px; padding: 9px 13px; border: 1px solid #6f5dc8; border-radius: 8px; background: linear-gradient(140deg, #342c54, #241f36); color: #e4ddff; cursor: pointer; font-size: 10px; font-weight: 700; }
+.admin-settings-open:hover { border-color: #9380f1; }
+.admin-settings-badge { display: inline-grid; min-width: 16px; height: 16px; place-items: center; margin-left: 5px; padding: 0 4px; border-radius: 8px; background: #9e4d72; color: #fff; font-size: 8px; font-weight: 800; vertical-align: middle; }
+.admin-settings-badge[hidden] { display: none; }
 
 .admin-panel-backdrop { padding: 16px; }
 .admin-panel-dialog { display: flex; width: min(1180px, calc(100vw - 32px)); height: min(900px, calc(100dvh - 32px)); max-height: calc(100dvh - 24px); flex-direction: column; overflow: hidden; padding: 0; border-color: #333344; background: #101219; }
@@ -117,7 +104,6 @@
 .admin-report-message-action:hover { background: #3a242b !important; }
 
 @media (max-width: 760px) {
-  .admin-mobile-trigger:not([hidden]) { display: block; }
   .admin-panel-backdrop { padding: 8px; }
   .admin-panel-dialog { width: calc(100vw - 16px); height: calc(100dvh - 16px); max-height: calc(100dvh - 16px); border-radius: 13px; }
   .admin-panel-header { padding: 17px 54px 15px 15px; }

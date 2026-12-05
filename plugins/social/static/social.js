@@ -89,7 +89,7 @@ function modalMarkup() {
     </header>
     <label class="social-search">
       <span aria-hidden="true">⌕</span>
-      <input type="search" data-social-search maxlength="80" placeholder="Поиск по @нику, #ID или имени" aria-label="Поиск пользователей">
+      <input type="search" data-social-search maxlength="80" placeholder="Поиск по @нику, #номеру или имени" aria-label="Поиск пользователей">
       <span class="social-search-hint">↵</span>
     </label>
     <section class="social-search-results" data-search-results hidden aria-live="polite"></section>
@@ -303,7 +303,7 @@ function renderFriends(root, data) {
   const list = root.querySelector("[data-friends-list]");
   list.replaceChildren();
   if (!data.friends.length) {
-    list.append(emptyState("У вас пока нет друзей. Найдите кого-нибудь по @нику или #ID, чтобы начать общение"));
+    list.append(emptyState("У вас пока нет друзей. Найдите кого-нибудь по @нику или #номеру, чтобы начать общение"));
     return;
   }
   for (const user of data.friends) {
@@ -549,8 +549,8 @@ function initialize() {
   if (!window.PulseCore) return;
   const cleanup = window.PulseCore.registerSlot(
     "sidebar-header-actions",
-    `<button type="button" class="social-open-button" aria-label="Друзья">
-      <span aria-hidden="true">♧</span><span>Друзья</span><span class="social-request-badge" data-sidebar-request-count hidden></span>
+    `<button type="button" class="social-open-button" aria-label="Друзья" title="Друзья">
+      <span aria-hidden="true">♧</span><span class="social-open-label">Друзья</span><span class="social-request-badge" data-sidebar-request-count hidden></span>
     </button>`,
     { order: 20 },
   );

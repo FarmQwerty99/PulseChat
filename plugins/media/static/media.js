@@ -9,6 +9,7 @@ let toolsRoot = null;
 let lightbox = null;
 let lightboxImage = null;
 let lightboxUrl = null;
+let stickerLightbox = null;
 let lightboxScale = 1;
 let lightboxX = 0;
 let lightboxY = 0;
@@ -23,6 +24,8 @@ let recordingStartedAt = 0;
 let recordingAction = "cancel";
 let recordingChatId = null;
 let activeVoiceAudio = null;
+let voiceAnimationFrame = null;
+let seekPointer = null;
 
 function showToast(message, type = "error") {
   window.PulseCore?.showToast({ message, type });
@@ -185,6 +188,41 @@ function buildLightbox() {
   document.body.append(lightbox);
 }
 
+function buildStickerLightbox() {
+  stickerLightbox = createElement("div", "media-sticker-lightbox");
+  stickerLightbox.hidden = true;
+  stickerLightbox.setAttribute("role", "dialog");
+  stickerLightbox.setAttribute("aria-modal", "true");
+  stickerLightbox.setAttribute("aria-label", "Просмотр стикера");
+  const content = createElement("div", "media-sticker-lightbox-content");
+  const close = createElement("button", "media-sticker-lightbox-close", "×");
+  close.type = "button";
+  close.dataset.stickerLightboxClose = "";
+  close.setAttribute("aria-label", "Закрыть просмотр стикера");
+  const image = createElement("img", "media-sticker-lightbox-image");
+  image.alt = "Стикер";
+  image.dataset.stickerLightboxImage = "";
+  const caption = createElement("p", "media-sticker-lightbox-caption", "Стикер из беседы");
+  const resend = createElement("button", "media-primary-button", "Отправить в этот чат");
+  resend.type = "button";
+  resend.dataset.stickerLightboxResend = "";
+  content.append(close, image, caption, resend);
+  stickerLightbox.append(content);
+  stickerLightbox.addEventListener("click", (event) => {
+    if (event.target === stickerLightbox || event.target.closest("[data-sticker-lightbox-close]")) {
+      closeStickerLightbox();
+    } else if (event.target.closest("[data-sticker-lightbox-resend]")) {
+      const stickerUrl = image.dataset.stickerUrl;
+      const chatId = Number(image.dataset.chatId);
+      if (!stickerUrl || !chatId || !window.PulseChat?.sendMediaMessage) return;
+      window.PulseChat.sendMediaMessage("sticker", stickerUrl, "", chatId)
+        .then(() => closeStickerLightbox())
+        .catch((error) => showToast(error.message));
+    }
+  });
+  document.body.append(stickerLightbox);
+}
+
 function formatDuration(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
   const wholeSeconds = Math.floor(seconds);
@@ -195,7 +233,12 @@ function updateVoicePlayer(audio) {
   const player = audio.closest("[data-voice-player]");
   if (!player) return;
   const toggle = player.querySelector("[data-voice-toggle]");
-  const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+  const recordedDuration = Number(audio.dataset.durationSeconds);
+  const duration = Number.isFinite(audio.duration) && audio.duration > 0
+    ? audio.duration
+    : Number.isFinite(recordedDuration) && recordedDuration > 0
+      ? recordedDuration
+      : 0;
   const current = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
   const percentage = duration ? Math.min(100, (current / duration) * 100) : 0;
   player.querySelector("[data-voice-progress]").style.width = `${percentage}%`;
@@ -207,6 +250,60 @@ function updateVoicePlayer(audio) {
     "aria-label",
     isPlaying ? "Приостановить голосовое сообщение" : "Воспроизвести голосовое сообщение",
   );
+}
+
+function probeVoiceDuration(audio) {
+  const savedDuration = Number(audio.dataset.durationSeconds);
+  if (Number.isFinite(savedDuration) && savedDuration > 0) return;
+  if (Number.isFinite(audio.duration) && audio.duration > 0) {
+    audio.dataset.durationSeconds = String(audio.duration);
+    updateVoicePlayer(audio);
+    return;
+  }
+  if (audio.duration !== Infinity || audio.dataset.durationProbe || !audio.paused) return;
+  const originalTime = audio.currentTime;
+  audio.dataset.durationProbe = "started";
+  const restorePosition = () => {
+    if (Number.isFinite(originalTime) && audio.currentTime !== originalTime) {
+      try {
+        audio.currentTime = originalTime;
+      } catch {
+        audio.dataset.durationProbe = "failed";
+      }
+    }
+  };
+  const handleDurationChange = () => {
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    audio.dataset.durationSeconds = String(audio.duration);
+    audio.dataset.durationProbe = "complete";
+    audio.removeEventListener("durationchange", handleDurationChange);
+    restorePosition();
+    updateVoicePlayer(audio);
+  };
+  audio.addEventListener("durationchange", handleDurationChange);
+  try {
+    audio.currentTime = 1e101;
+  } catch {
+    audio.removeEventListener("durationchange", handleDurationChange);
+    audio.dataset.durationProbe = "failed";
+    restorePosition();
+    return;
+  }
+  window.setTimeout(() => {
+    if (audio.dataset.durationProbe !== "started") return;
+    audio.removeEventListener("durationchange", handleDurationChange);
+    audio.dataset.durationProbe = "failed";
+    restorePosition();
+  }, 1000);
+}
+
+function updateVoiceAnimation() {
+  if (!activeVoiceAudio || activeVoiceAudio.paused || activeVoiceAudio.ended) {
+    voiceAnimationFrame = null;
+    return;
+  }
+  updateVoicePlayer(activeVoiceAudio);
+  voiceAnimationFrame = window.requestAnimationFrame(updateVoiceAnimation);
 }
 
 function toggleVoice(button) {
@@ -222,14 +319,22 @@ function toggleVoice(button) {
 
 function seekVoice(event, track) {
   const audio = track.closest("[data-voice-player]")?.querySelector("[data-voice-audio]");
-  if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+  const duration = audio && Number.isFinite(audio.duration) && audio.duration > 0
+    ? audio.duration
+    : Number(audio?.dataset.durationSeconds);
+  if (!audio || !Number.isFinite(duration) || duration <= 0) return;
   const bounds = track.getBoundingClientRect();
   const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
-  audio.currentTime = ratio * audio.duration;
+  audio.currentTime = ratio * duration;
   updateVoicePlayer(audio);
 }
 
 function handleDocumentClick(event) {
+  const sticker = event.target.closest("[data-media-sticker-lightbox]");
+  if (sticker && sticker instanceof HTMLImageElement) {
+    openStickerLightbox(sticker);
+    return;
+  }
   const image = event.target.closest("[data-media-lightbox]");
   if (image && image instanceof HTMLImageElement) {
     openLightbox(image.src);
@@ -241,7 +346,7 @@ function handleDocumentClick(event) {
     return;
   }
   const seekTrack = event.target.closest("[data-voice-seek]");
-  if (seekTrack) {
+  if (seekTrack && event.detail === 0) {
     seekVoice(event, seekTrack);
     return;
   }
@@ -253,10 +358,35 @@ function handleDocumentClick(event) {
   }
 }
 
+function handleSeekPointerDown(event) {
+  const track = event.target.closest("[data-voice-seek]");
+  if (!track || event.button !== 0) return;
+  const audio = track.closest("[data-voice-player]")?.querySelector("[data-voice-audio]");
+  const duration = audio && Number.isFinite(audio.duration) && audio.duration > 0
+    ? audio.duration
+    : Number(audio?.dataset.durationSeconds);
+  if (!audio || !Number.isFinite(duration) || duration <= 0) return;
+  event.preventDefault();
+  seekPointer = { id: event.pointerId, track };
+  track.setPointerCapture?.(event.pointerId);
+  seekVoice(event, track);
+}
+
+function handleSeekPointerMove(event) {
+  if (!seekPointer || event.pointerId !== seekPointer.id) return;
+  seekVoice(event, seekPointer.track);
+}
+
+function handleSeekPointerEnd(event) {
+  if (!seekPointer || event.pointerId !== seekPointer.id) return;
+  seekPointer = null;
+}
+
 function handleDocumentKeydown(event) {
   if (event.key === "Escape") {
     if (lightbox && !lightbox.hidden) closeLightbox();
-    else closeStickerPopover();
+    if (stickerLightbox && !stickerLightbox.hidden) closeStickerLightbox();
+    closeStickerPopover();
   } else if (
     (event.key === "Enter" || event.key === " ") &&
     event.target instanceof HTMLImageElement &&
@@ -264,7 +394,30 @@ function handleDocumentKeydown(event) {
   ) {
     event.preventDefault();
     openLightbox(event.target.src);
+  } else if (
+    (event.key === "Enter" || event.key === " ") &&
+    event.target instanceof HTMLImageElement &&
+    event.target.hasAttribute("data-media-sticker-lightbox")
+  ) {
+    event.preventDefault();
+    openStickerLightbox(event.target);
   }
+}
+
+function openStickerLightbox(sticker) {
+  const image = stickerLightbox.querySelector("[data-sticker-lightbox-image]");
+  image.src = sticker.src;
+  image.dataset.stickerUrl = sticker.src;
+  image.dataset.chatId = sticker.dataset.chatId || "";
+  stickerLightbox.hidden = false;
+  document.body.classList.add("media-lightbox-open");
+  stickerLightbox.querySelector("[data-sticker-lightbox-close]").focus();
+}
+
+function closeStickerLightbox() {
+  if (!stickerLightbox || stickerLightbox.hidden) return;
+  stickerLightbox.hidden = true;
+  if (!lightbox || lightbox.hidden) document.body.classList.remove("media-lightbox-open");
 }
 
 function openLightbox(url) {
@@ -281,7 +434,7 @@ function closeLightbox() {
   lightbox.hidden = true;
   lightboxImage.removeAttribute("src");
   lightboxUrl = null;
-  document.body.classList.remove("media-lightbox-open");
+  if (!stickerLightbox || stickerLightbox.hidden) document.body.classList.remove("media-lightbox-open");
   setZoom(1);
 }
 
@@ -330,14 +483,34 @@ async function handleLightboxAction(action) {
 function handleAudioEvent(event) {
   const audio = event.target;
   if (!(audio instanceof HTMLAudioElement) || !audio.hasAttribute("data-voice-audio")) return;
+  if (event.type === "loadedmetadata" || event.type === "durationchange") {
+    probeVoiceDuration(audio);
+  }
   if (event.type === "play") {
     if (activeVoiceAudio && activeVoiceAudio !== audio) activeVoiceAudio.pause();
     activeVoiceAudio = audio;
+    if (voiceAnimationFrame) window.cancelAnimationFrame(voiceAnimationFrame);
+    updateVoiceAnimation();
+  } else if (event.type === "ended") {
+    audio.currentTime = 0;
+    if (activeVoiceAudio === audio) activeVoiceAudio = null;
+    if (voiceAnimationFrame) window.cancelAnimationFrame(voiceAnimationFrame);
+    voiceAnimationFrame = null;
+  } else if (event.type === "error") {
+    if (activeVoiceAudio === audio) activeVoiceAudio = null;
+    if (voiceAnimationFrame) window.cancelAnimationFrame(voiceAnimationFrame);
+    voiceAnimationFrame = null;
+    if (!audio.dataset.loadErrorShown) {
+      audio.dataset.loadErrorShown = "true";
+      showToast("Не удалось загрузить голосовое сообщение.");
+    }
   } else if (
-    (event.type === "ended" || event.type === "pause") &&
+    event.type === "pause" &&
     activeVoiceAudio === audio
   ) {
     activeVoiceAudio = null;
+    if (voiceAnimationFrame) window.cancelAnimationFrame(voiceAnimationFrame);
+    voiceAnimationFrame = null;
   }
   updateVoicePlayer(audio);
 }
@@ -537,7 +710,6 @@ async function startRecording() {
   recordingStream = stream;
   recordingChunks = [];
   recordingAction = "cancel";
-  recordingStartedAt = Date.now();
   recordingChatId = window.PulseChat.getActiveChatId();
   mediaRecorder.addEventListener("dataavailable", (event) => {
     if (event.data.size) recordingChunks.push(event.data);
@@ -552,6 +724,7 @@ async function startRecording() {
     const action = recordingAction;
     const type = (mediaRecorder?.mimeType || "audio/webm").split(";", 1)[0];
     const blob = new Blob(recordingChunks, { type });
+    const durationSeconds = Math.max(0, (Date.now() - recordingStartedAt) / 1000);
     const chatId = recordingChatId;
     recordingChatId = null;
     const streamToStop = recordingStream;
@@ -561,7 +734,7 @@ async function startRecording() {
     streamToStop?.getTracks().forEach((track) => track.stop());
     finishRecordingUi();
     if (action === "send" && blob.size) {
-      sendRecordedVoice(blob, type, chatId).catch((error) => showToast(error.message));
+      sendRecordedVoice(blob, type, chatId, durationSeconds).catch((error) => showToast(error.message));
     }
   });
   const composer = document.querySelector(".chat-composer");
@@ -569,6 +742,7 @@ async function startRecording() {
   toolsRoot.querySelector("[data-media-recorder]").hidden = false;
   try {
     mediaRecorder.start(250);
+    recordingStartedAt = Date.now();
   } catch (error) {
     mediaRecorder = null;
     recordingStream?.getTracks().forEach((track) => track.stop());
@@ -599,7 +773,7 @@ function finishRecordingUi() {
   if (timer) timer.textContent = "00:00";
 }
 
-async function sendRecordedVoice(blob, type, chatId) {
+async function sendRecordedVoice(blob, type, chatId, durationSeconds) {
   if (blob.size > VOICE_LIMIT) {
     showToast("Размер голосового сообщения превышает 10 МБ.");
     return;
@@ -610,7 +784,13 @@ async function sendRecordedVoice(blob, type, chatId) {
   }
   const file = new File([blob], `voice-${Date.now()}`, { type });
   const uploaded = await uploadMediaFile(file, "voice");
-  await window.PulseChat.sendMediaMessage("voice", uploaded.media_url, "", chatId);
+  await window.PulseChat.sendMediaMessage(
+    "voice",
+    uploaded.media_url,
+    "",
+    chatId,
+    { duration_seconds: durationSeconds },
+  );
 }
 
 function attachDropZone(shell) {
@@ -679,6 +859,7 @@ function initialize() {
   try {
     buildTools();
     buildLightbox();
+    buildStickerLightbox();
     installDropZone();
   } catch (error) {
     console.error("Media plugin initialization failed", error);
@@ -688,7 +869,11 @@ function initialize() {
   document.addEventListener("click", handleDocumentClick);
   document.addEventListener("click", handleDocumentClickOutside);
   document.addEventListener("keydown", handleDocumentKeydown);
-  for (const eventName of ["play", "pause", "ended", "timeupdate", "loadedmetadata"]) {
+  document.addEventListener("pointerdown", handleSeekPointerDown);
+  document.addEventListener("pointermove", handleSeekPointerMove);
+  document.addEventListener("pointerup", handleSeekPointerEnd);
+  document.addEventListener("pointercancel", handleSeekPointerEnd);
+  for (const eventName of ["play", "pause", "ended", "error", "timeupdate", "loadedmetadata", "durationchange", "seeked"]) {
     document.addEventListener(eventName, handleAudioEvent, true);
   }
 }

@@ -65,6 +65,7 @@ class MessageCreate(BaseModel):
     content: str = Field(default="", max_length=10_000)
     message_type: Literal["text", "image", "video", "voice", "sticker"] = "text"
     media_url: str | None = Field(default=None, max_length=2_048)
+    media_meta: dict[str, Any] | None = None
     reply_to_id: int | None = Field(default=None, gt=0)
 
 

@@ -50,21 +50,16 @@
 .auth-profile-identity > div:nth-child(2) { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
 .auth-profile-identity strong { overflow: hidden; color: #e6e5ed; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .auth-profile-identity span { color: #a397ff; font-size: 10px; }
-.auth-profile-identity small { color: #777e8e; font-size: 9px; }
-.auth-profile-identity small b { color: #aeb2c0; font-weight: 600; }
 .auth-avatar-upload { padding: 7px 9px; border: 1px solid #353344; border-radius: 7px; color: #c2b8ff; cursor: pointer; font-size: 9px; }
 .auth-profile-form { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
 .auth-profile-form > label:nth-child(3), .auth-profile-form > .auth-error, .auth-profile-form > .auth-submit { grid-column: 1 / -1; }
 .auth-profile-extra { min-height: 0; }
-.auth-profile-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid #282d39; }
-.auth-profile-footer > span { color: #737989; font-size: 9px; }
+.auth-profile-footer { display: flex; justify-content: flex-end; gap: 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid #282d39; }
 .auth-logout { padding: 8px 11px; border: 1px solid #6b333d; border-radius: 7px; background: #351c23; color: #ff9ba9; cursor: pointer; font-size: 10px; font-weight: 700; }
 .auth-info-panel, .auth-security-panel { padding: 16px 2px 2px; }
 .auth-info-mark { display: grid; width: 43px; height: 43px; margin-bottom: 17px; place-items: center; border: 1px solid #464064; border-radius: 14px; background: #211e31; color: #c1b4ff; font-size: 20px; }
 .auth-info-panel h3, .auth-security-panel h3 { margin: 0; color: #e7e5ef; font: 700 17px "Manrope", sans-serif; }
 .auth-info-panel > p:not(.auth-eyebrow), .auth-security-panel > p:not(.auth-eyebrow) { color: #969bab; font-size: 11px; line-height: 1.7; }
-.auth-version-row { display: flex; justify-content: space-between; margin: 16px 0; padding: 11px; border: 1px solid #292d3a; border-radius: 8px; color: #9298a8; font-size: 10px; }
-.auth-version-row strong { color: #c5bafa; }
 .auth-policy { padding: 12px; border-radius: 9px; background: #11141b; }
 .auth-policy strong { color: #c6c2d7; font-size: 10px; }
 .auth-policy p { margin-bottom: 0; color: #878d9c; font-size: 10px; line-height: 1.7; }

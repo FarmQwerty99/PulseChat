@@ -520,6 +520,7 @@ class ChatService:
         content: str,
         message_type: Literal["text", "image", "video", "voice", "sticker"] = "text",
         media_url: str | None = None,
+        media_meta: dict[str, Any] | None = None,
         reply_to_id: int | None = None,
         background_tasks: BackgroundTasks | None = None,
     ) -> MessageResponse:
@@ -546,6 +547,19 @@ class ChatService:
             or media_url.startswith("https://")
         ):
             raise HTTPException(status_code=422, detail="Недопустимая ссылка на медиафайл.")
+        clean_media_meta = None
+        if message_type == "voice" and media_meta is not None:
+            duration = media_meta.get("duration_seconds")
+            if (
+                isinstance(duration, bool)
+                or not isinstance(duration, (int, float))
+                or not 0 < duration <= 86_400
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Недопустимая длительность голосового сообщения.",
+                )
+            clean_media_meta = {"duration_seconds": round(float(duration), 3)}
         hook = await self.kernel.hooks.execute(
             "before_message_send",
             {
@@ -580,6 +594,7 @@ class ChatService:
             content=clean_content,
             msg_type=message_type,
             media_url=media_url,
+            media_meta=clean_media_meta,
             reply_to_id=reply.id if reply else None,
         )
         self.session.add(message)
@@ -636,11 +651,22 @@ class ChatService:
         message = await self._owned_message(message_id)
         if scope == "me":
             deleted_for = list(message.deleted_for_users or [])
-            if self.user.id not in deleted_for:
+            changed = self.user.id not in deleted_for
+            if changed:
                 deleted_for.append(self.user.id)
                 message.deleted_for_users = deleted_for
                 await self.session.commit()
             await self._invalidate_chat_data(message.chat_id, (self.user.id,))
+            if changed:
+                await self.kernel.ws_manager.send_to_many(
+                    [self.user.id],
+                    {
+                        "type": "chat.message.deleted",
+                        "scope": "me",
+                        "message_id": message.id,
+                        "chat_id": message.chat_id,
+                    },
+                )
             return {"ok": True, "scope": "me", "message_id": message.id}
         if message.sender_id != self.user.id:
             raise HTTPException(

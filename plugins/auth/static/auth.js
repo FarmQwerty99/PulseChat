@@ -7,6 +7,22 @@ let profileDialog = null;
 let authGateOpen = false;
 let registrationDraft = null;
 let activePreviewUrl = null;
+let authStateReady = false;
+
+window.PulseAuth = {
+  getState: () => ({
+    ready: authStateReady,
+    token: readToken(),
+    user: currentUser
+      ? { id: currentUser.id, global_role: currentUser.global_role }
+      : null,
+  }),
+};
+
+function publishAuthState() {
+  authStateReady = true;
+  document.dispatchEvent(new CustomEvent("pulsechat:auth-state"));
+}
 
 function readToken() {
   try {
@@ -75,7 +91,7 @@ function loginMarkup() {
   return `
     <section class="auth-panel is-active" data-auth-view="login">
       <div class="auth-brand"><span class="auth-brand-mark">P</span><span>Pulse<span>Chat</span></span></div>
-      <p class="auth-eyebrow">ВАШЕ РАБОЧЕЕ ПРОСТРАНСТВО</p>
+      <p class="auth-eyebrow">PULSECHAT</p>
       <h2 class="auth-heading">С возвращением</h2>
       <p class="auth-subheading">Войдите, чтобы продолжить общение.</p>
       <div class="auth-tabs" role="tablist">
@@ -104,7 +120,7 @@ function registrationStartMarkup() {
   return `
     <section class="auth-panel" data-auth-view="register" hidden>
       <div class="auth-brand"><span class="auth-brand-mark">P</span><span>Pulse<span>Chat</span></span></div>
-      <p class="auth-eyebrow">НОВОЕ РАБОЧЕЕ ПРОСТРАНСТВО</p>
+      <p class="auth-eyebrow">НАЧНИТЕ ОБЩАТЬСЯ</p>
       <h2 class="auth-heading">Создайте аккаунт</h2>
       <p class="auth-subheading">Шаг 1 из 2 · данные профиля</p>
       <div class="auth-tabs" role="tablist">
@@ -388,7 +404,7 @@ function showRegistrationCode(result = {}) {
   const codeInput = dialog.querySelector("[data-register-confirm] [name=code]");
   devCode.hidden = !result.dev_code;
   if (result.dev_code) {
-    devCode.textContent = `Локальный код для разработки: ${result.dev_code}`;
+    devCode.textContent = `Код подтверждения: ${result.dev_code}`;
     codeInput.value = result.dev_code;
   } else {
     codeInput.value = "";
@@ -408,7 +424,7 @@ function showForgotConfirm(email, result = {}) {
   const devCode = dialog.querySelector("[data-forgot-dev-code]");
   devCode.hidden = !result.dev_code;
   if (result.dev_code) {
-    devCode.textContent = `Локальный код для разработки: ${result.dev_code}`;
+    devCode.textContent = `Код подтверждения: ${result.dev_code}`;
   }
 }
 
@@ -420,6 +436,7 @@ function acceptSession(response, rememberMe) {
   authDialog = null;
   window.PulseCore.closeModal();
   renderProfileButton();
+  publishAuthState();
   window.PulseCore.showToast({
     message: `Добро пожаловать, ${currentUser.display_name}!`,
     type: "success",
@@ -473,10 +490,9 @@ function aboutMarkup() {
   return `
     <div class="auth-info-panel">
       <div class="auth-info-mark">✦</div>
-      <p class="auth-eyebrow">PULSECHAT ENTERPRISE</p>
+      <p class="auth-eyebrow">PULSECHAT</p>
       <h3>Общение, созданное вокруг вас.</h3>
-      <p>PulseChat — модульная платформа. Чаты, группы, каналы и инструменты подключаются независимо, а ядро продолжает работать при сбое отдельного модуля.</p>
-      <div class="auth-version-row"><span>Версия ядра</span><strong data-kernel-version></strong></div>
+      <p>Общайтесь с друзьями, делитесь моментами и оставайтесь на связи.</p>
       <div class="auth-policy">
         <strong>Правила использования</strong>
         <p>Уважайте других участников, не публикуйте незаконный контент и не пытайтесь получить доступ к чужим аккаунтам. Данные профиля используются для работы мессенджера и защиты аккаунта.</p>
@@ -505,19 +521,20 @@ function securityMarkup() {
 }
 
 function profileMarkup() {
+  // Keep secondary and administrative sections inside Settings, not the primary navigation.
   return `
     <div class="auth-modal auth-profile">
       <p class="auth-eyebrow">АККАУНТ PULSECHAT</p>
-      <h2 class="auth-heading">Настройки профиля</h2>
+      <h2 class="auth-heading">Настройки</h2>
       <div class="auth-profile-tabs" role="tablist">
         <button type="button" class="auth-profile-tab is-active" data-profile-tab="profile" aria-selected="true">Профиль</button>
-        <button type="button" class="auth-profile-tab" data-profile-tab="about" aria-selected="false">О платформе</button>
+        <button type="button" class="auth-profile-tab" data-profile-tab="about" aria-selected="false">О PulseChat</button>
         <button type="button" class="auth-profile-tab" data-profile-tab="security" aria-selected="false">Безопасность</button>
       </div>
       <section class="auth-profile-panel is-active" data-profile-panel="profile">
         <div class="auth-profile-identity">
           <div class="auth-avatar-preview" data-avatar-preview></div>
-          <div><strong data-user-display></strong><span data-user-handle></span><small>ID <b data-user-public-id></b></small></div>
+          <div><strong data-user-display></strong><span data-user-handle></span></div>
           <label class="auth-avatar-upload" title="Изменить аватар">Изменить фото
             <input type="file" accept="image/jpeg,image/png,image/webp" data-avatar-file hidden>
           </label>
@@ -539,7 +556,6 @@ function profileMarkup() {
       <section class="auth-profile-panel" data-profile-panel="about" hidden>${aboutMarkup()}</section>
       <section class="auth-profile-panel" data-profile-panel="security" hidden>${securityMarkup()}</section>
       <div class="auth-profile-footer">
-        <span>Защищённое пространство PulseChat</span>
         <button type="button" class="auth-logout" data-logout data-network-mutation>Выйти из аккаунта</button>
       </div>
     </div>`;
@@ -561,7 +577,6 @@ function renderAvatarPreview(container, source) {
 function syncProfileDialog(dialog, updateForm = false) {
   dialog.querySelector("[data-user-display]").textContent = currentUser.display_name;
   dialog.querySelector("[data-user-handle]").textContent = `@${currentUser.username}`;
-  dialog.querySelector("[data-user-public-id]").textContent = `#${currentUser.public_id}`;
   if (updateForm) {
     const form = dialog.querySelector("[data-profile-form]");
     form.elements.display_name.value = currentUser.display_name;
@@ -569,8 +584,6 @@ function syncProfileDialog(dialog, updateForm = false) {
     form.elements.bio.value = currentUser.bio || "";
   }
   renderAvatarPreview(dialog.querySelector("[data-avatar-preview]"), currentUser.avatar_url);
-  dialog.querySelector("[data-kernel-version]").textContent =
-    document.querySelector("#app-version")?.textContent || "2.0.0";
 }
 
 function setProfileTab(dialog, tabName) {
@@ -598,7 +611,7 @@ function bindSecurityForm(dialog) {
       const devCode = dialog.querySelector("[data-security-dev-code]");
       devCode.hidden = !result.dev_code;
       if (result.dev_code) {
-        devCode.textContent = `Локальный код для разработки: ${result.dev_code}`;
+        devCode.textContent = `Код подтверждения: ${result.dev_code}`;
         form.elements.code.value = result.dev_code;
       }
       window.PulseCore.showToast({ message: result.message, type: "info" });
@@ -646,6 +659,7 @@ function bindProfileDialog(dialog) {
       });
       currentUser = response;
       renderProfileButton();
+      publishAuthState();
       syncProfileDialog(dialog, true);
       window.PulseCore.showToast({ message: "Профиль сохранён.", type: "success" });
     } catch (error) {
@@ -669,6 +683,7 @@ function bindProfileDialog(dialog) {
     try {
       currentUser = await request("/api/auth/avatar", { method: "POST", body });
       renderProfileButton();
+      publishAuthState();
       if (activePreviewUrl) URL.revokeObjectURL(activePreviewUrl);
       activePreviewUrl = null;
       syncProfileDialog(dialog);
@@ -694,6 +709,11 @@ function openProfile(tab = "profile") {
     syncProfileDialog(profileDialog);
   }
   setProfileTab(profileDialog, tab);
+  document.dispatchEvent(
+    new CustomEvent("pulsechat:settings-opened", {
+      detail: { dialog: profileDialog },
+    }),
+  );
   return profileDialog;
 }
 
@@ -705,6 +725,7 @@ async function logout() {
     window.PulseCore.showToast({ message: errorText(error), type: "warning" });
   } finally {
     clearToken();
+    publishAuthState();
     authGateOpen = false;
     authDialog = null;
     profileDialog = null;
@@ -716,6 +737,10 @@ async function logout() {
 
 async function initializeAuth() {
   try {
+    document.querySelector("[data-settings-open]")?.addEventListener("click", () => {
+      if (currentUser) openProfile();
+      else showLogin(false);
+    });
     renderProfileButton();
     const token = readToken();
     if (token) {
@@ -723,6 +748,7 @@ async function initializeAuth() {
         currentUser = await request("/api/auth/me");
         renderProfileButton();
         document.body.classList.remove("auth-locked");
+        publishAuthState();
         return;
       } catch {
         clearToken();
@@ -730,6 +756,7 @@ async function initializeAuth() {
     }
     document.body.classList.add("auth-locked");
     showLogin(true);
+    publishAuthState();
   } finally {
     document.documentElement.classList.remove("pre-auth-lock");
     document.body.classList.remove("app-initializing");
