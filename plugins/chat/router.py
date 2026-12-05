@@ -4,7 +4,16 @@ import asyncio
 import json
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Path, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Path,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.exceptions import HTTPException, WebSocketException
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,6 +75,7 @@ async def get_messages(
 async def send_message(
     payload: MessageCreate,
     request: Request,
+    background_tasks: BackgroundTasks,
     chat_id: int = Path(gt=0),
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
@@ -76,6 +86,7 @@ async def send_message(
         message_type=payload.message_type,
         media_url=payload.media_url,
         reply_to_id=payload.reply_to_id,
+        background_tasks=background_tasks,
     )
 
 

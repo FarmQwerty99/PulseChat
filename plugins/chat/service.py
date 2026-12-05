@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any, Iterable, Literal
 
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from pydantic import ValidationError
 from sqlalchemy import and_, cast, func, literal, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.types import String
 
 from core.context import KernelContext
+from core.logger import get_logger
 from models import Chat, ChatMember, Message, User, UserBlock
 from plugins.chat.schemas import (
     ChatListItem,
@@ -24,6 +26,8 @@ DELETED_MESSAGE_TEXT = "Это сообщение удалено."
 CHAT_LIST_CACHE_TTL_SECONDS = 20
 MESSAGE_PAGE_CACHE_TTL_SECONDS = 30
 MESSAGE_PAGE_CACHE_LIMIT = 50
+logger = get_logger(__name__)
+_MESSAGE_DELIVERY_TASKS: set[asyncio.Task[None]] = set()
 
 
 def _utc_datetime(value: datetime) -> datetime:
@@ -46,6 +50,92 @@ def online_status(user: User, online: bool, now: datetime | None = None) -> str:
     if current.date() == last_seen.date():
         return f"был(а) сегодня в {last_seen.strftime('%H:%M')}"
     return f"был(а) {last_seen.strftime('%d.%m.%Y')}"
+
+
+async def _finish_message_delivery(
+    kernel: KernelContext,
+    chat_id: int,
+    sender_id: int,
+    target_user_id: int | None,
+    message_data: dict[str, Any],
+) -> None:
+    try:
+        async with kernel.db_session_factory() as session:
+            chat = await session.get(Chat, chat_id)
+            if chat is None:
+                logger.warning(
+                    "Message delivery skipped; chat no longer exists",
+                    extra={"chat_id": chat_id},
+                )
+                return
+            chat.updated_at = datetime.now(timezone.utc)
+            recipients = list(
+                (
+                    await session.scalars(
+                        select(ChatMember.user_id).where(ChatMember.chat_id == chat_id)
+                    )
+                ).all()
+            )
+            await session.commit()
+
+        await kernel.cache.delete_many(
+            [
+                *(f"chat:list:v1:{user_id}" for user_id in recipients),
+                *(
+                    f"chat:messages:v1:{chat_id}:{user_id}:first50"
+                    for user_id in recipients
+                ),
+            ]
+        )
+        await kernel.ws_manager.send_to_many(
+            recipients,
+            {"type": "chat.message.new", "message": message_data},
+        )
+        await kernel.event_bus.emit(
+            "message.created",
+            {
+                "chat_id": chat_id,
+                "sender_id": sender_id,
+                "target_user_id": target_user_id,
+                "sender_type": "user",
+                "message": message_data,
+            },
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.exception(
+            "Post-send message delivery failed",
+            extra={"chat_id": chat_id, "message_id": message_data.get("id")},
+        )
+        try:
+            await kernel.registry.record_error("chat", str(exc), title="Чаты")
+        except Exception:
+            logger.exception(
+                "Could not report post-send delivery failure",
+                extra={"chat_id": chat_id},
+            )
+
+
+def _schedule_message_delivery(
+    kernel: KernelContext,
+    chat_id: int,
+    sender_id: int,
+    target_user_id: int | None,
+    message_data: dict[str, Any],
+) -> None:
+    task = asyncio.create_task(
+        _finish_message_delivery(
+            kernel,
+            chat_id,
+            sender_id,
+            target_user_id,
+            message_data,
+        ),
+        name=f"chat-message-delivery-{message_data.get('id')}",
+    )
+    _MESSAGE_DELIVERY_TASKS.add(task)
+    task.add_done_callback(_MESSAGE_DELIVERY_TASKS.discard)
 
 
 class ChatService:
@@ -121,7 +211,12 @@ class ChatService:
             .exists()
         )
 
-    async def get_chat(self, chat_id: int) -> Chat:
+    async def _authorized_chat_context(
+        self,
+        chat_id: int,
+        *,
+        include_peer: bool = False,
+    ) -> tuple[Chat, int | None]:
         membership = aliased(ChatMember)
         member_count = (
             select(func.count(ChatMember.id))
@@ -129,22 +224,30 @@ class ChatService:
             .correlate(Chat)
             .scalar_subquery()
         )
-        row = (
-            await self.session.execute(
-                select(Chat, membership.id, member_count)
-                .outerjoin(
-                    membership,
-                    and_(
-                        membership.chat_id == Chat.id,
-                        membership.user_id == self.user.id,
-                    ),
-                )
-                .where(Chat.id == chat_id)
+        statement = select(Chat, membership.id, member_count).outerjoin(
+            membership,
+            and_(
+                membership.chat_id == Chat.id,
+                membership.user_id == self.user.id,
+            ),
+        )
+        if include_peer:
+            peer_membership = aliased(ChatMember)
+            statement = statement.add_columns(peer_membership.user_id).outerjoin(
+                peer_membership,
+                and_(
+                    peer_membership.chat_id == Chat.id,
+                    peer_membership.user_id != self.user.id,
+                    Chat.type == "direct",
+                ),
             )
-        ).one_or_none()
+        statement = statement.where(Chat.id == chat_id)
+        if include_peer:
+            statement = statement.limit(1)
+        row = (await self.session.execute(statement)).one_or_none()
         if row is None:
             raise HTTPException(status_code=404, detail="Чат не найден.")
-        chat, member_id, member_total = row
+        chat, member_id, member_total = row[0], row[1], row[2]
         if chat.type == "ai_personal":
             if (
                 chat.owner_id != self.user.id
@@ -154,6 +257,11 @@ class ChatService:
                 raise HTTPException(status_code=404, detail="Чат не найден.")
         elif member_id is None:
             raise HTTPException(status_code=403, detail="Нет доступа к этому чату.")
+        peer_id = row[3] if include_peer else None
+        return chat, peer_id
+
+    async def get_chat(self, chat_id: int) -> Chat:
+        chat, _ = await self._authorized_chat_context(chat_id)
         return chat
 
     async def list_chats(self) -> list[ChatListItem]:
@@ -413,8 +521,12 @@ class ChatService:
         message_type: Literal["text", "image", "video", "voice", "sticker"] = "text",
         media_url: str | None = None,
         reply_to_id: int | None = None,
+        background_tasks: BackgroundTasks | None = None,
     ) -> MessageResponse:
-        chat = await self.get_chat(chat_id)
+        chat, target_user_id = await self._authorized_chat_context(
+            chat_id,
+            include_peer=True,
+        )
         clean_content = content.strip()
         if message_type == "text":
             if not clean_content:
@@ -434,7 +546,6 @@ class ChatService:
             or media_url.startswith("https://")
         ):
             raise HTTPException(status_code=422, detail="Недопустимая ссылка на медиафайл.")
-        target_user_id = await self._peer_id(chat)
         hook = await self.kernel.hooks.execute(
             "before_message_send",
             {
@@ -472,24 +583,26 @@ class ChatService:
             reply_to_id=reply.id if reply else None,
         )
         self.session.add(message)
-        chat.updated_at = datetime.now(timezone.utc)
         await self.session.commit()
-        await self.session.refresh(message)
         response = await self.serialize_message(message, reply=reply)
-        recipients = await self.participant_ids(chat)
-        await self._invalidate_chat_data(chat.id, recipients)
-        event = {"type": "chat.message.new", "message": response.model_dump(mode="json")}
-        await self.kernel.ws_manager.send_to_many(recipients, event)
-        await self.kernel.event_bus.emit(
-            "message.created",
-            {
-                "chat_id": chat.id,
-                "sender_id": self.user.id,
-                "target_user_id": target_user_id,
-                "sender_type": "user",
-                "message": response.model_dump(mode="json"),
-            },
-        )
+        message_data = response.model_dump(mode="json")
+        if background_tasks is not None:
+            background_tasks.add_task(
+                _finish_message_delivery,
+                self.kernel,
+                chat.id,
+                self.user.id,
+                target_user_id,
+                message_data,
+            )
+        else:
+            _schedule_message_delivery(
+                self.kernel,
+                chat.id,
+                self.user.id,
+                target_user_id,
+                message_data,
+            )
         return response
 
     async def edit_message(self, message_id: int, content: str) -> MessageResponse:
@@ -627,20 +740,6 @@ class ChatService:
             raise HTTPException(status_code=404, detail="Сообщение не найдено.")
         await self.get_chat(message.chat_id)
         return message
-
-    async def _peer_id(self, chat: Chat) -> int | None:
-        if chat.type == "ai_personal":
-            if chat.owner_id != self.user.id:
-                raise HTTPException(status_code=404, detail="Чат не найден.")
-            return None
-        if chat.type != "direct":
-            return None
-        return await self.session.scalar(
-            select(ChatMember.user_id).where(
-                ChatMember.chat_id == chat.id,
-                ChatMember.user_id != self.user.id,
-            ).limit(1)
-        )
 
     async def participant_ids(self, chat: Chat) -> list[int]:
         if chat.type == "ai_personal":

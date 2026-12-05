@@ -1,22 +1,74 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
 import jwt
 from fastapi import Depends, HTTPException, Request, WebSocket, WebSocketException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.context import KernelContext
 from core.database import get_db
+from core.logger import get_logger
 from models import RevokedToken, User
 from models.base import utc_now
 
+logger = get_logger(__name__)
+_LAST_SEEN_TASKS: set[asyncio.Task[None]] = set()
 bearer_scheme = HTTPBearer(auto_error=False)
 LAST_SEEN_TTL_SECONDS = 60
 ONLINE_TTL_SECONDS = 35
 USER_CACHE_TTL_SECONDS = 30
 REVOKED_CHECK_TTL_SECONDS = 45
+
+
+async def _persist_last_seen(
+    kernel: KernelContext,
+    user_id: int,
+    last_seen_at: datetime,
+) -> None:
+    try:
+        async with kernel.db_session_factory() as session:
+            await session.execute(
+                update(User).where(User.id == user_id).values(last_seen_at=last_seen_at)
+            )
+            await session.commit()
+        user_cache_key = f"auth:user:v2:{user_id}"
+        cached_user = await kernel.cache.get(user_cache_key)
+        if isinstance(cached_user, dict):
+            cached_user["last_seen_at"] = last_seen_at.isoformat()
+            await kernel.cache.set(
+                user_cache_key,
+                cached_user,
+                ttl=USER_CACHE_TTL_SECONDS,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.exception("Could not update last_seen_at", extra={"user_id": user_id})
+        try:
+            await kernel.registry.record_error("auth", str(exc), title="Авторизация")
+        except Exception:
+            logger.exception(
+                "Could not report last_seen_at failure",
+                extra={"user_id": user_id},
+            )
+
+
+def _schedule_last_seen_update(
+    kernel: KernelContext,
+    user_id: int,
+    last_seen_at: datetime,
+) -> None:
+    task = asyncio.create_task(
+        _persist_last_seen(kernel, user_id, last_seen_at),
+        name=f"auth-last-seen-{user_id}",
+    )
+    _LAST_SEEN_TASKS.add(task)
+    task.add_done_callback(_LAST_SEEN_TASKS.discard)
 
 
 def _serialize_user(user: User) -> dict[str, Any]:
@@ -46,6 +98,7 @@ async def _resolve_user(
     cache: Any,
     secret_key: str,
     request: Request | None = None,
+    kernel: KernelContext | None = None,
 ) -> User:
     try:
         claims = jwt.decode(
@@ -117,15 +170,17 @@ async def _resolve_user(
 
     await cache.set(f"online:user:{user.id}", True, ttl=ONLINE_TTL_SECONDS)
     last_seen_key = f"auth:last-seen:{user.id}"
-    if not await cache.exists(last_seen_key):
+    kernel_context = kernel or (
+        request.app.state.kernel if request is not None else None
+    )
+    if kernel_context is not None and await cache.set_if_absent(
+        last_seen_key,
+        True,
+        ttl=LAST_SEEN_TTL_SECONDS,
+    ):
         now = utc_now()
-        await session.execute(
-            update(User).where(User.id == user.id).values(last_seen_at=now)
-        )
-        await session.commit()
         user.last_seen_at = now
-        await cache.set(user_cache_key, _serialize_user(user), ttl=USER_CACHE_TTL_SECONDS)
-        await cache.set(last_seen_key, True, ttl=LAST_SEEN_TTL_SECONDS)
+        _schedule_last_seen_update(kernel_context, user.id, now)
 
     if request is not None:
         request.state.auth_token_payload = claims
@@ -149,6 +204,7 @@ async def get_current_user(
         kernel.cache,
         kernel.settings.secret_key.get_secret_value(),
         request=request,
+        kernel=kernel,
     )
 
 
@@ -172,6 +228,7 @@ async def get_optional_current_user(
         kernel.cache,
         kernel.settings.secret_key.get_secret_value(),
         request=request,
+        kernel=kernel,
     )
 
 
@@ -194,6 +251,7 @@ async def get_current_user_ws(
             session,
             websocket.app.state.kernel.cache,
             websocket.app.state.kernel.settings.secret_key.get_secret_value(),
+            kernel=websocket.app.state.kernel,
         )
     except HTTPException as exc:
         raise WebSocketException(

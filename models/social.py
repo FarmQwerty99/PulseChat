@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from models.base import Base, utc_now
@@ -12,6 +12,18 @@ class Friendship(Base):
     __tablename__ = "friendships"
     __table_args__ = (
         UniqueConstraint("requester_id", "addressee_id", name="uq_friendship_pair"),
+        Index(
+            "ix_friendships_requester_addressee_status",
+            "requester_id",
+            "addressee_id",
+            "status",
+        ),
+        Index(
+            "ix_friendships_addressee_requester_status",
+            "addressee_id",
+            "requester_id",
+            "status",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

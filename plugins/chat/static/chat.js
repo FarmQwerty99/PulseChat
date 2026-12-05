@@ -7,6 +7,11 @@ let chatItems = [];
 let currentUserId = null;
 let activeChat = null;
 let messages = [];
+const chatHistoryCache = new Map();
+const chatListCache = new Map();
+const chatListRequests = new Map();
+let activeHasMore = false;
+let chatOpenSequence = 0;
 let socket = null;
 let socketToken = null;
 let typingTimer = null;
@@ -14,7 +19,6 @@ let typingIdleTimer = null;
 let replyTarget = null;
 let editingMessageId = null;
 let tokenPoll = null;
-let chatListRequest = null;
 let chatListRefreshTimer = null;
 
 function getToken() {
@@ -402,17 +406,106 @@ function setHeader(chat) {
 }
 
 async function loadChatList() {
-  if (chatListRequest) return chatListRequest;
-  chatListRequest = api("/api/chat/list")
+  const token = getToken();
+  if (!token) return [];
+  const cachedChats = chatListCache.get(token);
+  if (cachedChats) {
+    chatItems = [...cachedChats];
+    renderChatList();
+  }
+  const pendingRequest = chatListRequests.get(token);
+  if (pendingRequest) return pendingRequest;
+  const request = api("/api/chat/list")
     .then((result) => {
-      chatItems = result.chats || [];
-      renderChatList();
-      return chatItems;
+      const chats = result.chats || [];
+      if (getToken() === token) {
+        chatItems = chats;
+        chatListCache.set(token, [...chats]);
+        renderChatList();
+      }
+      return chats;
     })
     .finally(() => {
-      chatListRequest = null;
+      if (chatListRequests.get(token) === request) {
+        chatListRequests.delete(token);
+      }
     });
-  return chatListRequest;
+  chatListRequests.set(token, request);
+  return request;
+}
+
+function copyMessages(items) {
+  return items.map((message) => ({ ...message }));
+}
+
+function rememberActiveChat() {
+  if (!activeChat) return;
+  chatHistoryCache.set(activeChat.id, {
+    messages: copyMessages(messages),
+    hasMore: activeHasMore,
+  });
+}
+
+function rememberChatList() {
+  const token = getToken();
+  if (token) chatListCache.set(token, [...chatItems]);
+}
+
+function mergeIntoMessages(items, message) {
+  const index = items.findIndex((item) => item.id === message.id);
+  if (index >= 0) items[index] = message;
+  else items.push(message);
+  items.sort((left, right) => new Date(left.created_at) - new Date(right.created_at));
+  return items;
+}
+
+function replaceOptimisticMessage(chatId, optimisticId, savedMessage) {
+  const cached = chatHistoryCache.get(chatId);
+  const isActive = activeChat?.id === chatId;
+  if (!isActive && !cached) return;
+  const target = isActive ? messages : cached.messages;
+  const updated = target.filter((message) => message.id !== optimisticId);
+  mergeIntoMessages(updated, savedMessage);
+  chatHistoryCache.set(chatId, {
+    messages: copyMessages(updated),
+    hasMore: isActive ? activeHasMore : cached.hasMore,
+  });
+  if (isActive) {
+    messages = updated;
+    renderMessages({ scrollToBottom: true });
+  }
+}
+
+function removeOptimisticMessage(chatId, optimisticId) {
+  const cached = chatHistoryCache.get(chatId);
+  const isActive = activeChat?.id === chatId;
+  if (!isActive && !cached) return;
+  const target = isActive ? messages : cached.messages;
+  const updated = target.filter((message) => message.id !== optimisticId);
+  chatHistoryCache.set(chatId, {
+    messages: copyMessages(updated),
+    hasMore: isActive ? activeHasMore : cached.hasMore,
+  });
+  if (isActive) {
+    messages = updated;
+    renderMessages({ scrollToBottom: true });
+  }
+}
+
+function addMessageToCachedChat(message) {
+  const cached = chatHistoryCache.get(message.chat_id);
+  if (!cached) return;
+  const updated = [...cached.messages];
+  const pendingIndex = updated.findIndex(
+    (item) =>
+      item.pending &&
+      item.content === message.content &&
+      item.msg_type === message.msg_type &&
+      item.media_url === message.media_url,
+  );
+  if (pendingIndex >= 0) updated.splice(pendingIndex, 1);
+  mergeIntoMessages(updated, message);
+  chatHistoryCache.set(message.chat_id, { ...cached, messages: updated });
 }
 
 function scheduleChatListRefresh() {
@@ -448,10 +541,14 @@ function updateChatListFromMessage(message) {
     return Date.parse(right.latest_message?.created_at || right.updated_at)
       - Date.parse(left.latest_message?.created_at || left.updated_at);
   });
+  rememberChatList();
   renderChatList();
 }
 
 async function openChat(chat) {
+  const ownerToken = getToken();
+  rememberActiveChat();
+  const sequence = ++chatOpenSequence;
   activeChat = chat;
   replyTarget = null;
   editingMessageId = null;
@@ -462,33 +559,123 @@ async function openChat(chat) {
   }
   setHeader(chat);
   updateReplyPreview();
-  chatRoot.querySelector("[data-chat-messages]").replaceChildren();
-  messages = [];
-  const page = await api(`/api/chat/${chat.id}/messages?limit=${PAGE_SIZE}`);
-  messages = page.messages || [];
-  chatRoot.querySelector("[data-chat-load-older]").hidden = !page.has_more;
-  renderMessages({ scrollToBottom: true });
+  const cached = chatHistoryCache.get(chat.id);
+  if (cached) {
+    messages = copyMessages(cached.messages);
+    activeHasMore = cached.hasMore;
+    chatRoot.querySelector("[data-chat-load-older]").hidden = !activeHasMore;
+    renderMessages({ scrollToBottom: true });
+    refreshChatHistory(chat, sequence);
+  } else {
+    messages = [];
+    activeHasMore = false;
+    chatRoot.querySelector("[data-chat-messages]").replaceChildren();
+    try {
+      const page = await api(`/api/chat/${chat.id}/messages?limit=${PAGE_SIZE}`);
+      if (getToken() !== ownerToken) return;
+      const fetchedMessages = page.messages || [];
+      if (sequence === chatOpenSequence && activeChat?.id === chat.id) {
+        for (const localMessage of messages) {
+          mergeIntoMessages(fetchedMessages, localMessage);
+        }
+      }
+      chatHistoryCache.set(chat.id, {
+        messages: copyMessages(fetchedMessages),
+        hasMore: Boolean(page.has_more),
+      });
+      if (sequence !== chatOpenSequence || activeChat?.id !== chat.id) return;
+      messages = fetchedMessages;
+      activeHasMore = Boolean(page.has_more);
+      chatRoot.querySelector("[data-chat-load-older]").hidden = !activeHasMore;
+      renderMessages({ scrollToBottom: true });
+    } catch (error) {
+      if (sequence === chatOpenSequence && activeChat?.id === chat.id) throw error;
+    }
+  }
   renderChatList();
   chatRoot.querySelector("[data-chat-input]").focus();
 }
 
+async function refreshChatHistory(chat, sequence) {
+  const ownerToken = getToken();
+  try {
+    const page = await api(`/api/chat/${chat.id}/messages?limit=${PAGE_SIZE}`);
+    if (getToken() !== ownerToken) return;
+    const fetchedMessages = page.messages || [];
+    const cached = chatHistoryCache.get(chat.id);
+    const previousMessages = activeChat?.id === chat.id
+      ? messages
+      : cached?.messages || [];
+    const firstFetchedId = fetchedMessages.reduce(
+      (minimum, message) => Number.isInteger(message.id)
+        ? Math.min(minimum, message.id)
+        : minimum,
+      Number.POSITIVE_INFINITY,
+    );
+    const olderMessages = Number.isFinite(firstFetchedId)
+      ? previousMessages.filter(
+          (message) => Number.isInteger(message.id) && message.id < firstFetchedId,
+        )
+      : [];
+    const transientMessages = previousMessages.filter(
+      (message) => message.pending || message.streaming,
+    );
+    const refreshedMessages = [...olderMessages, ...fetchedMessages];
+    for (const transient of transientMessages) {
+      mergeIntoMessages(refreshedMessages, transient);
+    }
+    chatHistoryCache.set(chat.id, {
+      messages: copyMessages(refreshedMessages),
+      hasMore: Boolean(page.has_more),
+    });
+    if (sequence !== chatOpenSequence || activeChat?.id !== chat.id) return;
+    const container = chatRoot.querySelector("[data-chat-messages]");
+    const oldScrollTop = container.scrollTop;
+    const wasAtBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight < 48;
+    messages = refreshedMessages;
+    activeHasMore = Boolean(page.has_more);
+    chatRoot.querySelector("[data-chat-load-older]").hidden = !activeHasMore;
+    renderMessages();
+    const refreshedContainer = chatRoot.querySelector("[data-chat-messages]");
+    refreshedContainer.scrollTop = wasAtBottom
+      ? refreshedContainer.scrollHeight
+      : oldScrollTop;
+  } catch (error) {
+    console.warn("Could not refresh cached chat history.", error);
+  }
+}
+
 function upsertMessage(message) {
-  const index = messages.findIndex((item) => item.id === message.id);
-  if (index >= 0) messages[index] = message;
-  else messages.push(message);
-  messages.sort((left, right) => new Date(left.created_at) - new Date(right.created_at));
+  mergeIntoMessages(messages, message);
+  rememberActiveChat();
 }
 
 async function loadOlderMessages() {
   if (!activeChat || !messages.length) return;
+  const chatId = activeChat.id;
+  const ownerToken = getToken();
+  const sequence = chatOpenSequence;
   const first = messages[0];
   if (!Number.isInteger(first.id)) return;
   const previousHeight = chatRoot.querySelector("[data-chat-messages]").scrollHeight;
   const page = await api(
-    `/api/chat/${activeChat.id}/messages?before_id=${first.id}&limit=${PAGE_SIZE}`,
+    `/api/chat/${chatId}/messages?before_id=${first.id}&limit=${PAGE_SIZE}`,
   );
-  messages = [...page.messages, ...messages];
-  chatRoot.querySelector("[data-chat-load-older]").hidden = !page.has_more;
+  if (getToken() !== ownerToken) return;
+  const cached = chatHistoryCache.get(chatId);
+  const current = activeChat?.id === chatId ? messages : cached?.messages || [];
+  const combined = [...page.messages, ...current];
+  const unique = [...new Map(combined.map((message) => [message.id, message])).values()];
+  unique.sort((left, right) => new Date(left.created_at) - new Date(right.created_at));
+  chatHistoryCache.set(chatId, {
+    messages: copyMessages(unique),
+    hasMore: Boolean(page.has_more),
+  });
+  if (sequence !== chatOpenSequence || activeChat?.id !== chatId) return;
+  messages = unique;
+  activeHasMore = Boolean(page.has_more);
+  chatRoot.querySelector("[data-chat-load-older]").hidden = !activeHasMore;
   renderMessages();
   const container = chatRoot.querySelector("[data-chat-messages]");
   container.scrollTop = container.scrollHeight - previousHeight;
@@ -529,10 +716,13 @@ async function sendCurrentMessage() {
   if (!content) return;
   if (editingMessageId) {
     const messageId = editingMessageId;
+    const chatId = activeChat.id;
+    const ownerToken = getToken();
     await api(`/api/chat/messages/${messageId}`, {
       method: "PATCH",
       body: { content },
     });
+    if (getToken() !== ownerToken || activeChat?.id !== chatId) return;
     const message = messages.find((item) => item.id === messageId);
     if (message) {
       message.content = content;
@@ -570,25 +760,27 @@ async function sendCurrentMessage() {
     created_at: new Date().toISOString(),
     pending: true,
   };
+  const chatId = activeChat.id;
+  const ownerToken = getToken();
   messages.push(optimistic);
+  rememberActiveChat();
   renderMessages({ scrollToBottom: true });
   input.value = "";
   input.style.height = "auto";
   replyTarget = null;
   updateReplyPreview();
   try {
-    const saved = await api(`/api/chat/${activeChat.id}/messages`, {
+    const saved = await api(`/api/chat/${chatId}/messages`, {
       method: "POST",
       body: { content, reply_to_id: optimistic.reply_to_id },
     });
-    messages = messages.filter((message) => message.id !== optimisticId);
-    upsertMessage(saved);
-    renderMessages({ scrollToBottom: true });
+    if (getToken() !== ownerToken) return;
+    replaceOptimisticMessage(chatId, optimisticId, saved);
     updateChatListFromMessage(saved);
   } catch (error) {
-    messages = messages.filter((message) => message.id !== optimisticId);
-    renderMessages({ scrollToBottom: true });
-    input.value = content;
+    if (getToken() !== ownerToken) return;
+    removeOptimisticMessage(chatId, optimisticId);
+    if (activeChat?.id === chatId) input.value = content;
     showError(error);
   }
 }
@@ -600,6 +792,7 @@ async function sendMediaMessage(
   targetChatId = activeChat?.id,
 ) {
   if (!targetChatId) throw new Error("Сначала выберите беседу.");
+  const ownerToken = getToken();
   const optimisticId = `pending-${crypto.randomUUID()}`;
   const optimistic = {
     id: optimisticId,
@@ -620,9 +813,12 @@ async function sendMediaMessage(
   const isCurrentChat = () => activeChat?.id === targetChatId;
   if (isCurrentChat()) {
     messages.push(optimistic);
+    rememberActiveChat();
     renderMessages({ scrollToBottom: true });
     replyTarget = null;
     updateReplyPreview();
+  } else if (chatHistoryCache.has(targetChatId)) {
+    addMessageToCachedChat(optimistic);
   }
   try {
     const saved = await api(`/api/chat/${targetChatId}/messages`, {
@@ -634,18 +830,13 @@ async function sendMediaMessage(
         reply_to_id: optimistic.reply_to_id,
       },
     });
-    if (isCurrentChat()) {
-      messages = messages.filter((message) => message.id !== optimisticId);
-      upsertMessage(saved);
-      renderMessages({ scrollToBottom: true });
-    }
+    if (getToken() !== ownerToken) return null;
+    replaceOptimisticMessage(targetChatId, optimisticId, saved);
     updateChatListFromMessage(saved);
     return saved;
   } catch (error) {
-    if (isCurrentChat()) {
-      messages = messages.filter((message) => message.id !== optimisticId);
-      renderMessages({ scrollToBottom: true });
-    }
+    if (getToken() !== ownerToken) return null;
+    removeOptimisticMessage(targetChatId, optimisticId);
     throw error;
   }
 }
@@ -672,6 +863,7 @@ async function deleteMessage(messageId, scope) {
       message.is_deleted_for_all = true;
     }
   }
+  rememberActiveChat();
   renderMessages();
   await loadChatList();
 }
@@ -680,6 +872,7 @@ async function clearAiHistory() {
   if (!activeChat || activeChat.type !== "ai_personal") return;
   await api("/api/ai/clear-history", { method: "POST" });
   messages = [];
+  rememberActiveChat();
   renderMessages();
   window.PulseCore.showToast({ message: "История ИИ-чата очищена.", type: "success" });
 }
@@ -709,22 +902,24 @@ function handleSocketMessage(event) {
   }
   if (payload.type === "chat.message.new" && payload.message) {
     const message = payload.message;
-    const pending = messages.findIndex(
-      (item) =>
-        item.pending &&
-        item.chat_id === message.chat_id &&
-        item.content === message.content &&
-        item.msg_type === message.msg_type &&
-        item.media_url === message.media_url,
-    );
-    if (pending >= 0) messages.splice(pending, 1);
+    addMessageToCachedChat(message);
     if (activeChat?.id === message.chat_id) {
+      const pending = messages.findIndex(
+        (item) =>
+          item.pending &&
+          item.chat_id === message.chat_id &&
+          item.content === message.content &&
+          item.msg_type === message.msg_type &&
+          item.media_url === message.media_url,
+      );
+      if (pending >= 0) messages.splice(pending, 1);
       upsertMessage(message);
       renderMessages({ scrollToBottom: true });
     }
     updateChatListFromMessage(message);
   } else if (payload.type === "chat.message.edited" && payload.message) {
     updateChatListFromMessage(payload.message);
+    addMessageToCachedChat(payload.message);
     if (activeChat?.id === payload.message.chat_id) {
       upsertMessage(payload.message);
       renderMessages();
@@ -739,8 +934,18 @@ function handleSocketMessage(event) {
       if (message) {
         message.content = payload.content;
         message.is_deleted_for_all = true;
+        rememberActiveChat();
         renderMessages();
       }
+    }
+    const cached = chatHistoryCache.get(payload.chat_id);
+    if (cached) {
+      const deleted = cached.messages.map((message) =>
+        message.id === payload.message_id
+          ? { ...message, content: payload.content, is_deleted_for_all: true }
+          : message,
+      );
+      chatHistoryCache.set(payload.chat_id, { ...cached, messages: deleted });
     }
   } else if (payload.type === "chat.typing" && activeChat?.id === payload.chat_id) {
     const status = chatRoot.querySelector("[data-chat-status]");
@@ -774,14 +979,28 @@ function handleSocketMessage(event) {
     }
   } else if (payload.type === "ai.stream.end" && payload.message) {
     messages = messages.filter((message) => message.stream_id !== payload.stream_id);
+    const cached = chatHistoryCache.get(payload.chat_id);
+    if (cached) {
+      chatHistoryCache.set(payload.chat_id, {
+        ...cached,
+        messages: cached.messages.filter(
+          (message) => message.stream_id !== payload.stream_id,
+        ),
+      });
+    }
+    addMessageToCachedChat(payload.message);
     if (activeChat?.id === payload.chat_id) {
       upsertMessage(payload.message);
       renderMessages({ scrollToBottom: true });
     }
     updateChatListFromMessage(payload.message);
-  } else if (payload.type === "ai.history.cleared" && activeChat?.id === payload.chat_id) {
-    messages = [];
-    renderMessages();
+  } else if (payload.type === "ai.history.cleared") {
+    chatHistoryCache.delete(payload.chat_id);
+    if (activeChat?.id === payload.chat_id) {
+      messages = [];
+      activeHasMore = false;
+      renderMessages();
+    }
   } else if (payload.type === "chat.error") {
     window.PulseCore.showToast({ message: payload.detail || "Ошибка чата.", type: "error" });
   }
@@ -792,11 +1011,29 @@ function syncSocket() {
   if (token === socketToken) return;
   socket?.close();
   socket = null;
+  chatHistoryCache.clear();
+  chatListCache.clear();
+  chatListRequests.clear();
+  chatItems = [];
+  activeChat = null;
+  messages = [];
+  replyTarget = null;
+  editingMessageId = null;
+  activeHasMore = false;
+  chatOpenSequence += 1;
+  if (chatRoot) {
+    chatRoot.querySelector("[data-chat-messages]")?.replaceChildren();
+    chatRoot.querySelector("[data-chat-header]").hidden = true;
+    chatRoot.querySelector("[data-chat-form]").hidden = true;
+    chatRoot.querySelector("[data-chat-empty]").hidden = false;
+    chatRoot.querySelector("[data-chat-empty]").style.display = "";
+    chatRoot.querySelector("[data-chat-load-older]").hidden = true;
+    chatRoot.querySelector("[data-chat-input]").value = "";
+    updateReplyPreview();
+  }
   socketToken = token;
   if (!token) {
     currentUserId = null;
-    chatItems = [];
-    activeChat = null;
     renderChatList();
     return;
   }
@@ -808,12 +1045,16 @@ function syncSocket() {
 }
 
 async function bootstrap() {
+  const token = getToken();
+  if (!token) return;
   const [user, result] = await Promise.all([
     api("/api/auth/me"),
     loadChatList(),
   ]);
+  if (getToken() !== token) return;
   currentUserId = user.id;
   chatItems = result;
+  rememberChatList();
   if (activeChat) {
     const refreshed = chatItems.find((chat) => chat.id === activeChat.id);
     if (!refreshed) {

@@ -55,6 +55,26 @@ class InMemoryCache:
         with self._lock:
             self._values[key] = (value, expires_at)
 
+    async def set_if_absent(
+        self,
+        key: str,
+        value: Any,
+        ttl: float | None = None,
+    ) -> bool:
+        _validate_ttl(ttl)
+        if ttl is not None and ttl <= 0:
+            return False
+        with self._lock:
+            item = self._values.get(key)
+            if item is not None:
+                _, expires_at = item
+                if expires_at is None or expires_at > time.monotonic():
+                    return False
+                self._values.pop(key, None)
+            expires_at = None if ttl is None else time.monotonic() + ttl
+            self._values[key] = (value, expires_at)
+            return True
+
     async def delete(self, key: str) -> bool:
         with self._lock:
             if key not in self._values:
@@ -149,6 +169,24 @@ class SafeCache:
         finally:
             record_redis_operation(time.perf_counter() - started_at)
 
+    async def mget(self, keys: list[str]) -> list[Any | None]:
+        if not keys:
+            return []
+        if not self.is_redis_active or self._redis is None:
+            return await asyncio.gather(*(self._memory.get(key) for key in keys))
+
+        started_at = time.perf_counter()
+        try:
+            pipeline = self._redis.pipeline(transaction=False)
+            pipeline.mget(keys)
+            values = (await pipeline.execute())[0]
+            return [None if value is None else json.loads(value) for value in values]
+        except Exception:
+            await self._fallback("mget")
+            return await asyncio.gather(*(self._memory.get(key) for key in keys))
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
+
     async def set(self, key: str, value: Any, ttl: float | None = None) -> None:
         _validate_ttl(ttl)
         try:
@@ -178,6 +216,40 @@ class SafeCache:
         finally:
             record_redis_operation(time.perf_counter() - started_at)
 
+    async def set_if_absent(
+        self,
+        key: str,
+        value: Any,
+        ttl: float | None = None,
+    ) -> bool:
+        _validate_ttl(ttl)
+        if ttl is not None and ttl <= 0:
+            return False
+        try:
+            encoded = json.dumps(
+                value,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                default=str,
+            )
+        except (TypeError, ValueError):
+            logger.exception("Cache value serialization failed", extra={"cache_key": key})
+            raise
+        if not self.is_redis_active or self._redis is None:
+            return await self._memory.set_if_absent(key, value, ttl)
+
+        started_at = time.perf_counter()
+        try:
+            options: dict[str, Any] = {"nx": True}
+            if ttl is not None:
+                options["px"] = max(1, int(ttl * 1000))
+            return await self._redis.set(key, encoded, **options) is not None
+        except Exception:
+            await self._fallback("set_if_absent")
+            return await self._memory.set_if_absent(key, value, ttl)
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
+
     async def delete(self, key: str) -> bool:
         if not self.is_redis_active or self._redis is None:
             return await self._memory.delete(key)
@@ -197,7 +269,10 @@ class SafeCache:
             return await self._memory.delete_many(keys)
         started_at = time.perf_counter()
         try:
-            return int(await self._redis.delete(*keys))
+            pipeline = self._redis.pipeline(transaction=False)
+            for key in keys:
+                pipeline.delete(key)
+            return sum(int(result) for result in await pipeline.execute())
         except Exception:
             await self._fallback("delete_many")
             return await self._memory.delete_many(keys)

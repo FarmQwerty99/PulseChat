@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import asyncio
+
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -530,8 +530,8 @@ class SocialService:
             return []
         user_ids = [user.id for user in users]
         relationships = await self._relationship_statuses(viewer_id, user_ids)
-        online_values = await asyncio.gather(
-            *(self.kernel.cache.exists(f"online:user:{user.id}") for user in users)
+        online_values = await self.kernel.cache.exists_many(
+            [f"online:user:{user.id}" for user in users]
         )
         return [
             SocialUser(

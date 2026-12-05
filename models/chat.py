@@ -43,6 +43,7 @@ class ChatMember(Base):
     __tablename__ = "chat_members"
     __table_args__ = (
         Index("ix_chat_members_chat_user", "chat_id", "user_id", unique=True),
+        Index("ix_chat_members_user_chat", "user_id", "chat_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
