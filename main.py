@@ -38,6 +38,7 @@ PLUGIN_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PLUGIN_FAILURE_MESSAGE = (
     "Модуль временно недоступен. Остальные функции работают штатно."
 )
+SYSTEM_STATUS_CHECK_TIMEOUT = 3.0
 
 
 def _plugin_title(name: str) -> str:
@@ -179,6 +180,38 @@ async def _ping_supabase_api(app: FastAPI) -> dict[str, str]:
             extra={"module_context": "supabase"},
         )
         return {"status": "error"}
+
+
+async def _safe_database_status() -> tuple[dict[str, str | float], bool]:
+    try:
+        async with asyncio.timeout(SYSTEM_STATUS_CHECK_TIMEOUT):
+            status = await ping_db()
+        return status, status.get("status") == "awake"
+    except Exception as exc:
+        logger.warning(
+            "System status database probe failed: %s",
+            _error_message(exc),
+            extra={"module_context": "database"},
+        )
+        return {"status": "error", "backend": "unknown", "latency_ms": 0.0}, False
+
+
+async def _safe_cache_status(cache: SafeCache) -> tuple[dict[str, str | bool], bool]:
+    try:
+        async with asyncio.timeout(SYSTEM_STATUS_CHECK_TIMEOUT):
+            status = await cache.ping()
+        is_online = (
+            status.get("status") == "online"
+            and status.get("redis_active") is True
+        )
+        return status, is_online
+    except Exception as exc:
+        logger.warning(
+            "System status Redis probe failed: %s",
+            _error_message(exc),
+            extra={"module_context": "redis"},
+        )
+        return {"status": "error", "redis_active": False}, False
 
 
 @asynccontextmanager
@@ -330,7 +363,13 @@ async def index(request: Request) -> HTMLResponse:
 
 @app.get("/api/system/status")
 async def system_status(request: Request) -> dict[str, Any]:
-    cache_status = await request.app.state.cache.ping()
+    database_result, cache_result = await asyncio.gather(
+        _safe_database_status(),
+        _safe_cache_status(request.app.state.cache),
+    )
+    database_details, database_ok = database_result
+    cache_details, redis_ok = cache_result
+    request.app.state.database_status = database_details["status"]
     plugins = await request.app.state.registry.snapshot()
     for plugin_name, plugin_info in plugins.items():
         static_dir = BASE_DIR / "plugins" / plugin_name / "static"
@@ -345,13 +384,16 @@ async def system_status(request: Request) -> dict[str, Any]:
                     break
         plugin_info["assets"] = assets
     return {
+        "status": "ok",
+        "db": database_ok,
+        "redis": redis_ok,
         "app_name": settings.app_name,
         "app_version": settings.app_version,
         "env": settings.env,
         "uptime_seconds": round(time.monotonic() - request.app.state.started_at, 2),
-        "cache": cache_status,
-        "database": request.app.state.database_status,
-        "database_backend": request.app.state.database_backend,
+        "cache": cache_details,
+        "database": database_details["status"],
+        "database_backend": database_details["backend"],
         "storage": request.app.state.storage_status,
         "supabase_api": request.app.state.supabase_api_status,
         "plugins": plugins,
