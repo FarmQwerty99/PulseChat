@@ -6,21 +6,23 @@ from typing import Any, Iterable, Literal
 
 from fastapi import BackgroundTasks, HTTPException
 from pydantic import ValidationError
-from sqlalchemy import and_, cast, func, literal, not_, or_, select, true
+from sqlalchemy import and_, cast, delete, func, literal, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.types import String
 
 from core.context import KernelContext
 from core.logger import get_logger
-from models import Chat, ChatMember, Message, User, UserBlock
+from models import Chat, ChatMember, Friendship, Message, User, UserBlock
 from plugins.chat.schemas import (
     ChatListItem,
+    GroupMemberItem,
     MessagePage,
     MessageResponse,
     ReplySummary,
     UserSummary,
 )
+
 
 DELETED_MESSAGE_TEXT = "Это сообщение удалено."
 CHAT_LIST_CACHE_TTL_SECONDS = 20
@@ -356,14 +358,32 @@ class ChatService:
         )
         online_by_user_id = dict(zip(peer_ids, online_values))
 
+        group_ids = [chat.id for chat in chats if chat.type == "group"]
+        member_counts: dict[int, int] = {}
+        if group_ids:
+            count_rows = (
+                await self.session.execute(
+                    select(ChatMember.chat_id, func.count(ChatMember.id))
+                    .where(ChatMember.chat_id.in_(group_ids))
+                    .group_by(ChatMember.chat_id)
+                )
+            ).all()
+            member_counts = {chat_id: int(total) for chat_id, total in count_rows}
+
         items: list[ChatListItem] = []
         for chat in chats:
             peer: User | None = None
             online = False
+            online_status_str: str | None = None
             if chat.type == "direct":
                 peer = users_by_id.get(chat.id)
                 if peer is not None:
                     online = online_by_user_id.get(peer.id, False)
+                    online_status_str = online_status(peer, online)
+            elif chat.type == "ai_personal":
+                # ИИ-бот всегда онлайн
+                online = True
+                online_status_str = "в сети"
             items.append(
                 ChatListItem(
                     id=chat.id,
@@ -380,9 +400,9 @@ class ChatService:
                         )
                         if peer is not None
                         else None
-                    ),
+                    ),member_count=member_counts.get(chat.id) if chat.type == "group" else None,
                     online=online,
-                    online_status=online_status(peer, online) if peer else None,
+                    online_status=online_status_str,
                     latest_message=latest_response_by_chat.get(chat.id),
                     updated_at=chat.updated_at,
                 )
@@ -691,7 +711,8 @@ class ChatService:
             },
         )
         return {"ok": True, "scope": "all", "message_id": message.id}
-
+    #функция которая сериализует сообщение в формат MessageResponse, включая информацию о сообщении, на которое оно отвечает (если есть).
+    
     async def serialize_message(
         self,
         message: Message,
@@ -699,7 +720,12 @@ class ChatService:
     ) -> MessageResponse:
         if reply is None and message.reply_to_id is not None:
             reply = await self.session.get(Message, message.reply_to_id)
-        return self._message_response(message, reply)
+        sender_user = (
+            await self.session.get(User, message.sender_id)
+            if message.sender_id is not None
+            else None
+        )
+        return self._message_response(message, reply, sender_user)
 
     async def serialize_messages(
         self,
@@ -722,10 +748,28 @@ class ChatService:
             if reply_ids
             else {}
         )
+        sender_ids = {
+            message.sender_id
+            for message in messages
+            if message.sender_id is not None
+        }
+        senders_by_id = (
+            {
+                user.id: user
+                for user in (
+                    await self.session.scalars(
+                        select(User).where(User.id.in_(sender_ids))
+                    )
+                ).all()
+            }
+            if sender_ids
+            else {}
+        )
         return [
             self._message_response(
                 message,
                 replies_by_id.get(message.reply_to_id),
+                senders_by_id.get(message.sender_id) if message.sender_id else None,
             )
             for message in messages
         ]
@@ -734,6 +778,7 @@ class ChatService:
     def _message_response(
         message: Message,
         reply: Message | None,
+        sender: User | None = None,
     ) -> MessageResponse:
         reply_summary = None
         if reply is not None:
@@ -744,11 +789,22 @@ class ChatService:
                 content=DELETED_MESSAGE_TEXT if reply.is_deleted_for_all else reply.content,
                 is_deleted_for_all=reply.is_deleted_for_all,
             )
+        sender_summary = (
+            UserSummary(
+                id=sender.id,
+                display_name=sender.display_name,
+                username=sender.username,
+                avatar_url=sender.avatar_url,
+            )
+            if sender is not None
+            else None
+        )
         return MessageResponse(
             id=message.id,
             chat_id=message.chat_id,
             sender_id=message.sender_id,
             sender_type=message.sender_type,
+            sender=sender_summary,
             content=DELETED_MESSAGE_TEXT if message.is_deleted_for_all else message.content,
             msg_type=message.msg_type,
             media_url=message.media_url,
@@ -759,7 +815,6 @@ class ChatService:
             is_deleted_for_all=message.is_deleted_for_all,
             created_at=message.created_at,
         )
-
     async def _owned_message(self, message_id: int) -> Message:
         message = await self.session.get(Message, message_id)
         if message is None:
@@ -786,3 +841,305 @@ class ChatService:
                 )
             ).all()
         )
+    async def _post_system_message(self, chat_id: int, text_content: str) -> None:
+        sys_msg = Message(
+            chat_id=chat_id,
+            sender_id=self.user.id,
+            sender_type="system",
+            content=text_content,
+            msg_type="text",
+        )
+        self.session.add(sys_msg)
+        await self.session.flush()
+        serialized = await self.serialize_message(sys_msg)
+        recipients = list(
+            (
+                await self.session.scalars(
+                    select(ChatMember.user_id).where(ChatMember.chat_id == chat_id)
+                )
+            ).all()
+        )
+        await self._invalidate_chat_data(chat_id, recipients)
+        await self.kernel.ws_manager.send_to_many(
+            recipients,
+            {"type": "chat.message.new", "message": serialized.model_dump(mode="json")},
+        )
+
+    async def _validate_group_invitees(self, candidate_ids: Iterable[int]) -> list[User]:
+        unique_ids = [uid for uid in dict.fromkeys(candidate_ids) if uid != self.user.id]
+        if not unique_ids:
+            return []
+        users = list(
+            (
+                await self.session.scalars(
+                    select(User).where(User.id.in_(unique_ids), User.is_banned.is_(False))
+                )
+            ).all()
+        )
+        if len(users) != len(unique_ids):
+            raise HTTPException(
+                status_code=404,
+                detail="Один или несколько пользователей не найдены или заблокированы.",
+            )
+
+        blocked_row = await self.session.scalar(
+            select(UserBlock.id)
+            .where(
+                or_(
+                    and_(
+                        UserBlock.blocker_id == self.user.id,
+                        UserBlock.blocked_id.in_(unique_ids),
+                    ),
+                    and_(
+                        UserBlock.blocker_id.in_(unique_ids),
+                        UserBlock.blocked_id == self.user.id,
+                    ),
+                )
+            )
+            .limit(1)
+        )
+        if blocked_row is not None:
+            raise HTTPException(
+                status_code=403,
+                detail="Нельзя добавить пользователя из-за настроек чёрного списка.",
+            )
+        return users
+
+    async def create_group(
+        self,
+        title: str,
+        member_ids: list[int],
+        description: str | None = None,
+    ) -> ChatListItem:
+        clean_title = title.strip()
+        if not clean_title:
+            raise HTTPException(status_code=422, detail="Введите название группы.")
+        clean_desc = description.strip() if description and description.strip() else None
+
+        invitees = await self._validate_group_invitees(member_ids)
+        if not invitees:
+            raise HTTPException(
+                status_code=422,
+                detail="Добавьте хотя бы 1 участника (минимум 2 человека в группе).",
+            )
+
+        group = Chat(
+            type="group",
+            title=clean_title,
+            description=clean_desc,
+            owner_id=self.user.id,
+        )
+        self.session.add(group)
+        await self.session.flush()
+
+        members = [
+            ChatMember(chat_id=group.id, user_id=self.user.id, role="owner"),
+            *(
+                ChatMember(chat_id=group.id, user_id=invitee.id, role="member")
+                for invitee in invitees
+            ),
+        ]
+        self.session.add_all(members)
+        await self.session.commit()
+        await self.session.refresh(group)
+
+        all_user_ids = [self.user.id, *(u.id for u in invitees)]
+        await self._invalidate_chat_lists(all_user_ids)
+        chat_item = ChatListItem(
+            id=group.id,
+            type="group",
+            title=group.title,
+            description=group.description,
+            avatar_url=group.avatar_url,
+            owner_id=group.owner_id,
+            member_count=len(all_user_ids),
+            updated_at=group.updated_at,
+        )
+        await self.kernel.ws_manager.send_to_many(
+            [u.id for u in invitees],
+            {"type": "chat.group.created", "chat": chat_item.model_dump(mode="json")},
+        )
+        await self._post_system_message(
+            group.id,
+            f"{self.user.display_name} создал(а) группу «{group.title}»",
+        )
+        await self.session.commit()
+        return chat_item
+
+    async def update_group(
+        self,
+        chat_id: int,
+        title: str | None = None,
+        description: str | None = None,
+    ) -> ChatListItem:
+        chat = await self.get_chat(chat_id)
+        if chat.type != "group":
+            raise HTTPException(status_code=400, detail="Изменять можно только группы.")
+        actor = await self.session.scalar(
+            select(ChatMember).where(
+                ChatMember.chat_id == chat_id,
+                ChatMember.user_id == self.user.id,
+            )
+        )
+        if actor is None or actor.role not in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Недостаточно прав для изменения группы.")
+        if title is not None:
+            clean_title = title.strip()
+            if not clean_title:
+                raise HTTPException(status_code=422, detail="Название не может быть пустым.")
+            chat.title = clean_title
+        if description is not None:
+            chat.description = description.strip() or None
+        await self.session.commit()
+        await self.session.refresh(chat)
+
+        recipients = await self.participant_ids(chat)
+        await self._invalidate_chat_lists(recipients)
+        item = ChatListItem(
+            id=chat.id,
+            type="group",
+            title=chat.title,
+            description=chat.description,
+            avatar_url=chat.avatar_url,
+            owner_id=chat.owner_id,
+            member_count=len(recipients),
+            updated_at=chat.updated_at,
+        )
+        await self.kernel.ws_manager.send_to_many(
+            recipients,
+            {"type": "chat.group.updated", "chat": item.model_dump(mode="json")},
+        )
+        return item
+
+    async def list_group_members(self, chat_id: int) -> list[GroupMemberItem]:
+        chat = await self.get_chat(chat_id)
+        if chat.type != "group":
+            raise HTTPException(status_code=400, detail="Список участников доступен только для групп.")
+        rows = (
+            await self.session.execute(
+                select(ChatMember, User)
+                .join(User, User.id == ChatMember.user_id)
+                .where(ChatMember.chat_id == chat_id)
+                .order_by(ChatMember.joined_at.asc())
+            )
+        ).all()
+        online_flags = await self.kernel.cache.exists_many(
+            [f"online:user:{user.id}" for _, user in rows]
+        )
+        return [
+            GroupMemberItem(
+                user=UserSummary(
+                    id=user.id,
+                    display_name=user.display_name,
+                    username=user.username,
+                    avatar_url=user.avatar_url,
+                ),
+                role=member.role,  # type: ignore[arg-type]
+                online=is_online,
+                joined_at=member.joined_at,
+            )
+            for (member, user), is_online in zip(rows, online_flags)
+        ]
+
+    async def add_group_members(self, chat_id: int, user_ids: list[int]) -> list[GroupMemberItem]:
+        chat = await self.get_chat(chat_id)
+        if chat.type != "group":
+            raise HTTPException(status_code=400, detail="Добавлять участников можно только в группы.")
+        actor = await self.session.scalar(
+            select(ChatMember).where(
+                ChatMember.chat_id == chat_id,
+                ChatMember.user_id == self.user.id,
+            )
+        )
+        if actor is None or actor.role not in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Только владелец или админ может добавлять участников.")
+
+        invitees = await self._validate_group_invitees(user_ids)
+        existing_ids = set(await self.participant_ids(chat))
+        new_users = [user for user in invitees if user.id not in existing_ids]
+        if not new_users:
+            return await self.list_group_members(chat_id)
+
+        self.session.add_all(
+            [ChatMember(chat_id=chat_id, user_id=user.id, role="member") for user in new_users]
+        )
+        await self.session.flush()
+        added_names = ", ".join(u.display_name for u in new_users)
+        await self._post_system_message(
+            chat_id,
+            f"{self.user.display_name} добавил(а) {added_names}",
+        )
+        await self.session.commit()
+
+        all_recipients = list(existing_ids | {u.id for u in new_users})
+        await self._invalidate_chat_lists(all_recipients)
+        await self.kernel.ws_manager.send_to_many(
+            all_recipients,
+            {"type": "chat.group.updated", "chat_id": chat_id},
+        )
+        return await self.list_group_members(chat_id)
+
+    async def remove_group_member(self, chat_id: int, target_user_id: int) -> dict[str, Any]:
+        chat = await self.get_chat(chat_id)
+        if chat.type != "group":
+            raise HTTPException(status_code=400, detail="Операция доступна только для групп.")
+        actor = await self.session.scalar(
+            select(ChatMember).where(
+                ChatMember.chat_id == chat_id,
+                ChatMember.user_id == self.user.id,
+            )
+        )
+        target = await self.session.scalar(
+            select(ChatMember).where(
+                ChatMember.chat_id == chat_id,
+                ChatMember.user_id == target_user_id,
+            )
+        )
+        if actor is None or target is None:
+            raise HTTPException(status_code=404, detail="Участник не найден.")
+
+        is_self_leave = target_user_id == self.user.id
+        if not is_self_leave and actor.role not in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Недостаточно прав для исключения участника.")
+        if target.role == "owner" and not is_self_leave:
+            raise HTTPException(status_code=403, detail="Нельзя исключить владельца группы.")
+
+        target_user = await self.session.get(User, target_user_id)
+        recipients = await self.participant_ids(chat)
+        await self.session.delete(target)
+        await self.session.flush()
+
+        # Если владелец вышел — передаём права следующему или удаляем пустую группу (если никого не осталось)
+        remaining_member = await self.session.scalar(
+            select(ChatMember)
+            .where(ChatMember.chat_id == chat_id)
+            .order_by(ChatMember.joined_at.asc())
+            .limit(1)
+        )
+        if remaining_member is None:
+            await self.session.execute(delete(Message).where(Message.chat_id == chat_id))
+            await self.session.execute(delete(ChatMember).where(ChatMember.chat_id == chat_id))
+            await self.session.delete(chat)
+        else:
+            if target.role == "owner":
+                remaining_member.role = "owner"
+                chat.owner_id = remaining_member.user_id
+            target_label = target_user.display_name if target_user else f"ID {target_user_id}"
+            sys_text = (
+                f"{target_label} покинул(а) группу"
+                if is_self_leave
+                else f"{self.user.display_name} исключил(а) {target_label}"
+            )
+            await self._post_system_message(chat_id, sys_text)
+
+        await self.session.commit()
+        await self._invalidate_chat_lists(recipients)
+        await self.kernel.ws_manager.send_to_many(
+            recipients,
+            {
+                "type": "chat.group.member_removed",
+                "chat_id": chat_id,
+                "user_id": target_user_id,
+            },
+        )
+        return {"ok": True, "chat_id": chat_id, "user_id": target_user_id}

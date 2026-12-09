@@ -26,6 +26,7 @@ class MessageResponse(BaseModel):
     chat_id: int
     sender_id: int | None
     sender_type: Literal["user", "ai", "system"]
+    sender: UserSummary | None = None
     content: str | None
     msg_type: str
     media_url: str | None
@@ -41,9 +42,11 @@ class ChatListItem(BaseModel):
     id: int
     type: Literal["direct", "group", "ai_personal"]
     title: str | None
+    description: str | None = None
     avatar_url: str | None
     owner_id: int | None
     peer: UserSummary | None = None
+    member_count: int | None = None
     online: bool = False
     online_status: str | None = None
     latest_message: MessageResponse | None = None
@@ -80,3 +83,30 @@ class ChatMutationResponse(BaseModel):
     chat: ChatListItem | None = None
     message: MessageResponse | None = None
     detail: str | None = None
+
+class GroupCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=300)
+    member_ids: list[int] = Field(min_length=1, max_length=50)
+class GroupUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=300)
+class GroupMemberAdd(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_ids: list[int] = Field(min_length=1, max_length=50)
+
+class GroupMemberItem(BaseModel):
+    user: UserSummary
+    role: Literal["owner", "admin", "member"]
+    online: bool = False
+    joined_at: datetime
+
+
+class GroupMembersResponse(BaseModel):
+    chat_id: int
+    members: list[GroupMemberItem]

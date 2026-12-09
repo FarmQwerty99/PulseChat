@@ -64,7 +64,9 @@ def get_async_database_url() -> str:
 DATABASE_URL = get_async_database_url()
 IS_POSTGRESQL = DATABASE_URL.startswith("postgresql+asyncpg://")
 _connect_args: dict[str, Any] = (
-    {"statement_cache_size": 0} if IS_POSTGRESQL else {}
+    {"statement_cache_size": 0}
+    if IS_POSTGRESQL
+    else {"timeout": 30}
 )
 
 _engine_kwargs: dict[str, Any] = (
@@ -117,13 +119,41 @@ def _after_cursor_execute(
 
 event.listen(engine.sync_engine, "before_cursor_execute", _before_cursor_execute)
 event.listen(engine.sync_engine, "after_cursor_execute", _after_cursor_execute)
-
+if not IS_POSTGRESQL:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON;")
+        cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA synchronous=NORMAL;")
+        cursor.execute("PRAGMA busy_timeout=30000;")
+        cursor.close()
 
 async def init_db() -> dict[str, str]:
     try:
         async with asyncio.timeout(DATABASE_OPERATION_TIMEOUT):
             async with engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
+            async with asyncio.timeout(DATABASE_OPERATION_TIMEOUT):
+                async with engine.begin() as connection:
+                    await connection.run_sync(Base.metadata.create_all)
+                    if IS_POSTGRESQL:
+                        await connection.execute(
+                            text(
+                             "ALTER TABLE chats "
+                                "ADD COLUMN IF NOT EXISTS description VARCHAR(300)"
+                            )
+                        )
+                    else:
+                        cols = (
+                            await connection.execute(text("PRAGMA table_info(chats)"))
+                        ).fetchall()
+                    if not any(col[1] == "description" for col in cols):
+                        await connection.execute(
+                            text("ALTER TABLE chats ADD COLUMN description VARCHAR(300)")
+                        )    
+
+
         logger.info("Database schema is ready", extra={"module_context": "database"})
         return {
             "status": "awake",

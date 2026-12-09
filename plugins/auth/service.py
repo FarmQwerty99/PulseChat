@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.context import KernelContext
 from core.logger import get_logger
-from models import EmailVerification, User
+from models import ChatMember,EmailVerification, User
 from models.base import utc_now
 from plugins.auth.schemas import (
     LoginRequest,
@@ -239,6 +239,7 @@ class AuthService:
             await self.session.rollback()
             raise HTTPException(status_code=409, detail="Это имя пользователя уже занято.") from exc
         await self.session.refresh(user)
+        await self._broadcast_profile_update(user)
         return user
 
     async def upload_avatar(self, user: User, upload: UploadFile) -> User:
@@ -282,6 +283,7 @@ class AuthService:
                     await self.kernel.storage.delete_file(previous_key)
                 except Exception:
                     logger.exception("Could not remove the previous local avatar")
+        await self._broadcast_profile_update(user)
         return user
 
     async def _issue_code(
@@ -477,3 +479,30 @@ class AuthService:
         ):
             return "image/webp", "webp"
         return None, None
+    async def _broadcast_profile_update(self, user: User) -> None:
+        user_chat_ids = select(ChatMember.chat_id).where(ChatMember.user_id == user.id)
+        peer_ids = list(
+            (
+                await self.session.scalars(
+                    select(ChatMember.user_id)
+                    .where(ChatMember.chat_id.in_(user_chat_ids))
+                    .distinct()
+                )
+            ).all()
+        )
+        recipients = list(set(peer_ids) | {user.id})
+        await self.kernel.cache.delete_many(
+            [f"chat:list:v1:{uid}" for uid in recipients]
+        )
+        await self.kernel.ws_manager.send_to_many(
+            recipients,
+            {
+                "type": "user.profile.updated",
+                "user": {
+                    "id": user.id,
+                    "display_name": user.display_name,
+                    "username": user.username,
+                    "avatar_url": user.avatar_url,
+                },
+            },
+        )

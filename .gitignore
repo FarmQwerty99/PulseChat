@@ -8,3 +8,6 @@ __pycache__/
 .DS_Store
 .vscode/
 local_media/
+local_pulse.db
+local_pulse.db-wal
+local_pulse.db-shm

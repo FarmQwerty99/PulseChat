@@ -25,6 +25,10 @@ from plugins.auth.dependencies import get_current_user, get_current_user_ws
 from plugins.chat.schemas import (
     ChatListResponse,
     ChatMutationResponse,
+    GroupCreate,
+    GroupMemberAdd,
+    GroupMembersResponse,
+    GroupUpdate,
     MessageCreate,
     MessagePage,
     MessageResponse,
@@ -57,7 +61,71 @@ async def open_direct_chat(
 ) -> ChatMutationResponse:
     chat = await _service(request, session, user).create_direct(target_user_id)
     return ChatMutationResponse(chat=chat)
+@router.post("/groups", response_model=ChatMutationResponse)
+async def create_group_chat(
+    payload: GroupCreate,
+    request: Request,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> ChatMutationResponse:
+    chat = await _service(request, session, user).create_group(
+        payload.title,
+        payload.member_ids,
+    )
+    return ChatMutationResponse(chat=chat)
 
+@router.patch("/{chat_id}", response_model=ChatMutationResponse)
+async def update_group_chat(
+    payload: GroupUpdate,
+    request: Request,
+    chat_id: int = Path(gt=0),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> ChatMutationResponse:
+    chat = await _service(request, session, user).update_group(
+        chat_id,
+        title=payload.title,
+        description=payload.description,
+    )
+    return ChatMutationResponse(chat=chat)
+@router.get("/{chat_id}/members", response_model=GroupMembersResponse)
+async def get_group_members(
+    request: Request,
+    chat_id: int = Path(gt=0),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> GroupMembersResponse:
+    members = await _service(request, session, user).list_group_members(chat_id)
+    return GroupMembersResponse(chat_id=chat_id, members=members)
+
+
+@router.post("/{chat_id}/members", response_model=GroupMembersResponse)
+async def add_group_members(
+    payload: GroupMemberAdd,
+    request: Request,
+    chat_id: int = Path(gt=0),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> GroupMembersResponse:
+    members = await _service(request, session, user).add_group_members(
+        chat_id,
+        payload.user_ids,
+    )
+    return GroupMembersResponse(chat_id=chat_id, members=members)
+
+
+@router.delete("/{chat_id}/members/{target_user_id}")
+async def remove_group_member(
+    request: Request,
+    chat_id: int = Path(gt=0),
+    target_user_id: int = Path(gt=0),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await _service(request, session, user).remove_group_member(
+        chat_id,
+        target_user_id,
+    )
 
 @router.get("/{chat_id}/messages", response_model=MessagePage)
 async def get_messages(
@@ -168,6 +236,43 @@ async def chat_events(
                     await kernel.ws_manager.send_to_many(
                         recipients,
                         {"type": "chat.typing", "chat_id": chat_id, "user_id": user.id},
+                    )
+                elif payload.get("type") == "chat.typing.stop":
+                    chat_id = int(payload["chat_id"])
+                    chat = await service.get_chat(chat_id)
+                    await kernel.cache.delete(f"chat:typing:{chat_id}:{user.id}")
+                    recipients = [
+                        user_id
+                        for user_id in await service.participant_ids(chat)
+                        if user_id != user.id
+                    ]
+                    await kernel.ws_manager.send_to_many(
+                        recipients,
+                        {"type": "chat.typing.stop", "chat_id": chat_id, "user_id": user.id},
+                    )
+                elif payload.get("type") == "chat.voice_recording":
+                    chat_id = int(payload["chat_id"])
+                    chat = await service.get_chat(chat_id)
+                    recipients = [
+                        user_id
+                        for user_id in await service.participant_ids(chat)
+                        if user_id != user.id
+                    ]
+                    await kernel.ws_manager.send_to_many(
+                        recipients,
+                        {"type": "chat.voice_recording", "chat_id": chat_id, "user_id": user.id},
+                    )
+                elif payload.get("type") == "chat.voice_recording.stop":
+                    chat_id = int(payload["chat_id"])
+                    chat = await service.get_chat(chat_id)
+                    recipients = [
+                        user_id
+                        for user_id in await service.participant_ids(chat)
+                        if user_id != user.id
+                    ]
+                    await kernel.ws_manager.send_to_many(
+                        recipients,
+                        {"type": "chat.voice_recording.stop", "chat_id": chat_id, "user_id": user.id},
                     )
                 elif payload.get("type") == "chat.message.send":
                     request_data = MessageCreate.model_validate(

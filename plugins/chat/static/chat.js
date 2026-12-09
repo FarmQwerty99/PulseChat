@@ -16,7 +16,8 @@ let socket = null;
 let socketToken = null;
 let typingTimer = null;
 let typingIdleTimer = null;
-let typingUsers = new Map(); // user_id -> { name, timeout }
+const typingUsers = new Map(); // user_id -> { id, display_name, avatar_url, timeout }
+const recordingUsers = new Map(); // user_id -> { id, display_name, avatar_url, timeout }
 let lastInputLength = 0;
 let replyTarget = null;
 let editingMessageId = null;
@@ -64,9 +65,16 @@ function showError(error) {
   });
 }
 
-function avatar(user, isAi = false) {
+function showSuccess(message) {
+  window.PulseCore.showToast({ message, type: "success" });
+}
+
+function avatar(user, variant = "user") {
   const element = document.createElement("span");
-  element.className = `chat-avatar${isAi ? " is-ai" : ""}`;
+  const isAi = variant === true || variant === "ai";
+  const isGroup = variant === "group";
+  element.className = `chat-avatar${isAi ? " is-ai" : ""}${isGroup ? " is-group" : ""}`;
+  if (user?.id) element.dataset.userId = String(user.id);
   if (isAi) {
     element.textContent = "✦";
     return element;
@@ -78,13 +86,24 @@ function avatar(user, isAi = false) {
     image.loading = "lazy";
     image.addEventListener("error", () => {
       image.remove();
-      element.textContent = (user.display_name || user.username || "?").slice(0, 1).toUpperCase();
+      element.textContent = (user.display_name || user.username || user.title || "?").slice(0, 1).toUpperCase();
     }, { once: true });
     element.append(image);
   } else {
-    element.textContent = (user?.display_name || user?.username || "?").slice(0, 1).toUpperCase();
+    element.textContent = (user?.display_name || user?.username || user?.title || (isGroup ? "Г" : "?"))
+      .slice(0, 1)
+      .toUpperCase();
   }
   return element;
+}
+
+function pluralMembers(count) {
+  const n = Math.abs(Number(count) || 1);
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${n} участник`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} участника`;
+  return `${n} участников`;
 }
 
 function registerViews() {
@@ -130,18 +149,29 @@ function registerViews() {
     chatRoot.querySelector(".chat-composer").append(tools);
   }
   bindUI();
-  
 }
 
 function bindUI() {
+  document.querySelector("[data-create-group-btn]")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openCreateGroupModal().catch(showError);
+  });
+
   listRoot?.addEventListener("click", (event) => {
     const item = event.target.closest("[data-chat-id]");
     if (!item) return;
     const chat = chatItems.find((candidate) => candidate.id === Number(item.dataset.chatId));
     if (chat) openChat(chat).catch(showError);
-    
   });
+
   chatRoot?.addEventListener("click", (event) => {
+    const headerUser = event.target.closest("[data-chat-header-user]");
+    if (headerUser && activeChat?.type === "group") {
+      openGroupInfoModal(activeChat).catch(showError);
+      return;
+    }
+
     const trigger = event.target.closest("[data-chat-menu-trigger]");
     if (trigger) {
       event.preventDefault();
@@ -151,46 +181,60 @@ function bindUI() {
       if (menu === openMessageMenu) closeMessageMenu();
       else if (row && menu) openMessageActions(menu, trigger, row);
       return;
-      }
-    
+    }
 
     const actionMenu = event.target.closest(".chat-message-actions");
     if (actionMenu && event.target.closest("[data-admin-report]")) {
       closeMessageMenu();
       return;
     }
+
     const button = event.target.closest("[data-chat-action]");
-    if (!button) return;
-    closeMessageMenu();
-    const action = button.dataset.chatAction;
-    if (action === "reply") {
-      setReplyTarget(Number(button.dataset.messageId));
-    } else if (action === "edit") {
-      editMessage(Number(button.dataset.messageId)).catch(showError);
-    } else if (action === "delete-me") {
-      deleteMessage(Number(button.dataset.messageId), "me").catch(showError);
-    } else if (action === "delete-all") {
-      deleteMessage(Number(button.dataset.messageId), "all").catch(showError);
-    } else if (action === "dismiss-reply") {
-      setReplyTarget(null);
-    } else if (action === "clear-ai") {
-      clearAiHistory().catch(showError);
-    } else if (action === "load-older") {
-      loadOlderMessages().catch(showError);
-    } else if (action === "back-to-list") {
-      document.body.classList.remove("mobile-chat-open");
-      activeChat = null;
-      renderChatList();
+    if (button) {
+      closeMessageMenu();
+      const action = button.dataset.chatAction;
+      if (action === "reply") {
+        setReplyTarget(Number(button.dataset.messageId));
+      } else if (action === "edit") {
+        editMessage(Number(button.dataset.messageId)).catch(showError);
+      } else if (action === "delete-me") {
+        deleteMessage(Number(button.dataset.messageId), "me").catch(showError);
+      } else if (action === "delete-all") {
+        deleteMessage(Number(button.dataset.messageId), "all").catch(showError);
+      } else if (action === "dismiss-reply") {
+        setReplyTarget(null);
+      } else if (action === "clear-ai") {
+        clearAiHistory().catch(showError);
+      } else if (action === "load-older") {
+        loadOlderMessages().catch(showError);
+      } else if (action === "back-to-list") {
+        document.body.classList.remove("mobile-chat-open");
+        activeChat = null;
+        renderChatList();
+      }
+      return;
+    }
+
+    // Мобильное выделение сообщения по тапу, чтобы показать кнопку ⋮
+    const tappedRow = event.target.closest(".chat-message-row:not(.is-system)");
+    const previousSelected = chatRoot.querySelector(".chat-message-row.is-touch-selected");
+    if (previousSelected && previousSelected !== tappedRow) {
+      previousSelected.classList.remove("is-touch-selected");
+    }
+    if (tappedRow && !event.target.closest("button, a, video, audio, [data-media-lightbox], [data-media-sticker-lightbox]")) {
+      tappedRow.classList.toggle("is-touch-selected");
     }
   });
+
   chatRoot?.addEventListener("contextmenu", (event) => {
-    const row = event.target.closest(".chat-message-row");
+    const row = event.target.closest(".chat-message-row:not(.is-system)");
     const menu = row?.querySelector(".chat-message-actions");
     const trigger = row?.querySelector("[data-chat-menu-trigger]");
     if (!row || !menu || !trigger) return;
     event.preventDefault();
     openMessageActions(menu, trigger, row);
   });
+
   document.addEventListener("click", (event) => {
     if (
       openMessageMenu &&
@@ -200,9 +244,14 @@ function bindUI() {
       closeMessageMenu();
     }
   });
+
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeMessageMenu();
+    if (event.key === "Escape") {
+      closeMessageMenu();
+      document.querySelector("[data-chat-modal]")?.remove();
+    }
   });
+
   chatRoot?.querySelector("[data-chat-messages]")?.addEventListener(
     "scroll",
     () => closeMessageMenu(),
@@ -214,6 +263,7 @@ function bindUI() {
     event.preventDefault();
     sendCurrentMessage().catch(showError);
   });
+
   const input = chatRoot?.querySelector("[data-chat-input]");
   input?.addEventListener("input", () => {
     input.style.height = "auto";
@@ -319,7 +369,7 @@ function renderChatList() {
   if (!chatItems.length) {
     const empty = document.createElement("div");
     empty.className = "chat-list-empty";
-    empty.textContent = "Найдите друзей, чтобы начать общение";
+    empty.textContent = "Найдите друзей или создайте группу (+), чтобы начать общение";
     listRoot.append(empty);
     return;
   }
@@ -328,14 +378,28 @@ function renderChatList() {
     button.type = "button";
     button.className = `chat-list-item${activeChat?.id === chat.id ? " is-active" : ""}`;
     button.dataset.chatId = String(chat.id);
-    button.append(avatar(chat.peer, chat.type === "ai_personal"));
+    if (chat.peer?.id) button.dataset.userId = String(chat.peer.id);
+
+    if (chat.type === "ai_personal") {
+      button.append(avatar(null, "ai"));
+    } else if (chat.type === "group") {
+      button.append(avatar({ title: chat.title, avatar_url: chat.avatar_url }, "group"));
+    } else {
+      button.append(avatar(chat.peer, "user"));
+    }
 
     const content = document.createElement("span");
     content.className = "chat-list-copy";
     const heading = document.createElement("span");
     heading.className = "chat-list-heading";
     const title = document.createElement("strong");
-    title.textContent = chat.type === "ai_personal" ? "Gemini AI" : chat.peer?.display_name || chat.title || "Чат";
+    if (chat.peer?.id) title.dataset.userNameId = String(chat.peer.id);
+    title.textContent =
+      chat.type === "ai_personal"
+        ? "Gemini AI"
+        : chat.type === "group"
+          ? chat.title || "Группа"
+          : chat.peer?.display_name || chat.title || "Чат";
     heading.append(title);
     if (chat.type === "ai_personal") {
       const badge = document.createElement("span");
@@ -352,13 +416,26 @@ function renderChatList() {
       voice: "🎤 Голосовое сообщение",
       sticker: "Стикер",
     };
+    const latestBody =
+      latestMessage?.content || mediaPreviews[latestMessage?.msg_type] || "";
+    const senderPrefix =
+      chat.type === "group" &&
+      latestMessage &&
+      latestMessage.sender_type === "user" &&
+      latestMessage.sender?.display_name
+        ? `${latestMessage.sender_id === currentUserId ? "Вы" : latestMessage.sender.display_name}: `
+        : "";
     preview.textContent =
-      latestMessage?.content ||
-      mediaPreviews[latestMessage?.msg_type] ||
-      (chat.type === "ai_personal" ? "Ваш личный ассистент" : `@${chat.peer?.username || ""}`);
+      latestBody
+        ? `${senderPrefix}${latestBody}`
+        : chat.type === "ai_personal"
+          ? "Ваш личный ассистент"
+          : chat.type === "group"
+            ? pluralMembers(chat.member_count || 1)
+            : `@${chat.peer?.username || ""}`;
     content.append(heading, preview);
     button.append(content);
-    // Показываем статус для обычных чатов (peer) и для ИИ-чатов (всегда онлайн)
+
     if (chat.peer || chat.type === "ai_personal") {
       const status = document.createElement("span");
       status.className = `chat-online-dot${chat.online ? " is-online" : ""}`;
@@ -370,17 +447,39 @@ function renderChatList() {
 }
 
 function renderMessage(message) {
+  if (message.sender_type === "system") {
+    const sysRow = document.createElement("article");
+    sysRow.className = "chat-message-row is-system";
+    sysRow.dataset.messageId = String(message.id);
+    const pill = document.createElement("div");
+    pill.className = "chat-system-pill";
+    pill.textContent = message.content || "";
+    sysRow.append(pill);
+    return sysRow;
+  }
+
   const mine = message.sender_id === currentUserId;
   const row = document.createElement("article");
   row.className = `chat-message-row${mine ? " is-mine" : ""}${message.sender_type === "ai" ? " is-ai" : ""}`;
   row.dataset.messageId = String(message.id);
   row.dataset.chatId = String(message.chat_id);
 
+  const showGroupSender =
+    activeChat?.type === "group" && !mine && message.sender_type === "user";
+
   const messageType = message.is_deleted_for_all ? "text" : message.msg_type || "text";
   if (messageType === "sticker" && message.media_url) {
     row.classList.add("is-sticker");
     const stickerWrap = document.createElement("div");
     stickerWrap.className = "chat-sticker-wrap";
+    if (showGroupSender) {
+      const senderLabel = document.createElement("span");
+      senderLabel.className = "chat-message-sender";
+      if (message.sender_id) senderLabel.dataset.userNameId = String(message.sender_id);
+      senderLabel.textContent =
+        message.sender?.display_name || `Участник #${message.sender_id}`;
+      stickerWrap.append(senderLabel);
+    }
     const sticker = document.createElement("img");
     sticker.className = "chat-sticker-image";
     sticker.src = message.media_url;
@@ -402,6 +501,15 @@ function renderMessage(message) {
 
   const bubble = document.createElement("div");
   bubble.className = "chat-message-bubble";
+  if (showGroupSender) {
+    const senderLabel = document.createElement("span");
+    senderLabel.className = "chat-message-sender";
+    if (message.sender_id) senderLabel.dataset.userNameId = String(message.sender_id);
+    senderLabel.textContent =
+      message.sender?.display_name || `Участник #${message.sender_id}`;
+    bubble.append(senderLabel);
+  }
+
   if (message.reply_to) {
     const quote = document.createElement("div");
     quote.className = "chat-message-quote";
@@ -506,7 +614,7 @@ function renderMessage(message) {
 }
 
 function appendMessageActions(row, anchor, message, mine, messageType) {
-  if (message.pending || message.is_deleted_for_all) return;
+  if (message.pending || message.is_deleted_for_all || message.sender_type === "system") return;
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "chat-message-menu-trigger";
@@ -557,19 +665,45 @@ function setHeader(chat) {
   form.hidden = false;
   const userBlock = header.querySelector("[data-chat-header-user]");
   userBlock.replaceChildren();
-  userBlock.append(avatar(chat.peer, chat.type === "ai_personal"));
+  userBlock.classList.toggle("is-clickable", chat.type === "group");
+  userBlock.title = chat.type === "group" ? "Открыть информацию о группе" : "";
+
+  if (chat.type === "ai_personal") {
+    userBlock.append(avatar(null, "ai"));
+  } else if (chat.type === "group") {
+    userBlock.append(avatar({ title: chat.title, avatar_url: chat.avatar_url }, "group"));
+  } else {
+    userBlock.append(avatar(chat.peer, "user"));
+  }
+
   const identity = document.createElement("div");
   identity.className = "chat-header-identity";
   const name = document.createElement("strong");
-  name.textContent = chat.type === "ai_personal" ? "Gemini AI" : chat.peer?.display_name || chat.title || "Чат";
+  if (chat.peer?.id) name.dataset.userNameId = String(chat.peer.id);
+  name.textContent =
+    chat.type === "ai_personal"
+      ? "Gemini AI"
+      : chat.type === "group"
+        ? chat.title || "Группа"
+        : chat.peer?.display_name || chat.title || "Чат";
   const handle = document.createElement("span");
-  handle.textContent = chat.type === "ai_personal" ? "Ваш личный ИИ-ассистент" : `@${chat.peer?.username || ""}`;
+  if (chat.peer?.id) handle.dataset.userHandleId = String(chat.peer.id);
+  handle.textContent =
+    chat.type === "ai_personal"
+      ? "Ваш личный ИИ-ассистент"
+      : chat.type === "group"
+        ? `${pluralMembers(chat.member_count || 1)} · нажмите для управления`
+        : `@${chat.peer?.username || ""}`;
   identity.append(name, handle);
   userBlock.append(identity);
+
   const status = header.querySelector("[data-chat-status]");
   if (chat.type === "ai_personal") {
     status.textContent = "в сети";
     status.classList.add("is-online");
+  } else if (chat.type === "group") {
+    status.textContent = pluralMembers(chat.member_count || 1);
+    status.classList.remove("is-online");
   } else {
     status.textContent = chat.online_status || "не в сети";
     status.classList.toggle("is-online", Boolean(chat.online));
@@ -596,6 +730,13 @@ async function loadChatList() {
         chatItems = chats;
         chatListCache.set(token, [...chats]);
         renderChatList();
+        if (activeChat) {
+          const updatedActive = chats.find((c) => c.id === activeChat.id);
+          if (updatedActive) {
+            activeChat = updatedActive;
+            setHeader(updatedActive);
+          }
+        }
       }
       return chats;
     })
@@ -718,19 +859,24 @@ function updateChatListFromMessage(message) {
   rememberChatList();
   renderChatList();
 }
-function closeMobileChat() {
-  document.body.classList.remove("mobile-chat-open");
-  activeChat = null;
-  renderChatList();
+
+function clearActivityIndicators() {
+  for (const entry of typingUsers.values()) {
+    if (entry.timeout) window.clearTimeout(entry.timeout);
+  }
+  for (const entry of recordingUsers.values()) {
+    if (entry.timeout) window.clearTimeout(entry.timeout);
+  }
+  typingUsers.clear();
+  recordingUsers.clear();
+  updateTypingIndicator();
 }
+
 async function openChat(chat) {
   const ownerToken = getToken();
   rememberActiveChat();
   const sequence = ++chatOpenSequence;
-  // Очищаем индикатор печати при смене чата
-  typingUsers.clear();
-  const indicator = chatRoot?.querySelector("[data-chat-typing]");
-  if (indicator) { indicator.hidden = true; indicator.innerHTML = ""; }
+  clearActivityIndicators();
   if (typingIdleTimer) { window.clearTimeout(typingIdleTimer); typingIdleTimer = null; }
   activeChat = chat;
   document.body.classList.add("mobile-chat-open");
@@ -953,7 +1099,7 @@ async function sendCurrentMessage() {
   input.value = "";
   input.style.height = "auto";
   lastInputLength = 0;
-  stopTyping(); // Останавливаем индикатор печати при отправке
+  stopTyping();
   replyTarget = null;
   updateReplyPreview();
   try {
@@ -1063,12 +1209,12 @@ async function clearAiHistory() {
   messages = [];
   rememberActiveChat();
   renderMessages();
-  window.PulseCore.showToast({ message: "История ИИ-чата очищена.", type: "success" });
+  showSuccess("История ИИ-чата очищена.");
 }
 
 function sendTyping() {
   if (!activeChat || !socket || socket.readyState !== WebSocket.OPEN) return;
-  if (activeChat.type === "ai_personal") return; // ИИ не нужно знать, что мы печатаем
+  if (activeChat.type === "ai_personal") return;
   socket.send({ type: "chat.typing", chat_id: activeChat.id });
   if (typingTimer) window.clearTimeout(typingTimer);
   typingTimer = window.setTimeout(() => {
@@ -1086,47 +1232,115 @@ function stopTyping() {
   }
 }
 
-function formatTypingText(users) {
-  const names = Array.from(users.values()).map(u => u.name);
-  if (names.length === 1) return `${names[0]} печатает...`;
-  if (names.length === 2) return `${names[0]} и ${names[1]} печатают...`;
-  return `${names[0]}, ${names[1]} и ещё ${names.length - 2} печатают...`;
+function createActivityAvatar(entry) {
+  const span = document.createElement("span");
+  span.className = "chat-activity-avatar";
+  span.title = entry.display_name || "Участник";
+  if (entry.avatar_url) {
+    const img = document.createElement("img");
+    img.src = entry.avatar_url;
+    img.alt = "";
+    img.addEventListener("error", () => {
+      img.remove();
+      span.textContent = (entry.display_name || "?").slice(0, 1).toUpperCase();
+    }, { once: true });
+    span.append(img);
+  } else {
+    span.textContent = (entry.display_name || "?").slice(0, 1).toUpperCase();
+  }
+  return span;
+}
+
+function buildActivityBlock(entries, { singleVerb, pluralVerb, isVoice = false }) {
+  const list = Array.from(entries.values());
+  const wrap = document.createElement("span");
+  wrap.className = "chat-activity-group";
+
+  const stack = document.createElement("span");
+  stack.className = "chat-activity-avatars";
+  for (const item of list.slice(0, 4)) {
+    stack.append(createActivityAvatar(item));
+  }
+  wrap.append(stack);
+
+  const label = document.createElement("span");
+  label.textContent =
+    list.length === 1
+      ? `${list[0].display_name} ${singleVerb}`
+      : pluralVerb;
+  wrap.append(label);
+
+  if (isVoice) {
+    const wave = document.createElement("span");
+    wave.className = "chat-voice-wave";
+    wave.innerHTML = "<span></span><span></span><span></span>";
+    wrap.append(wave);
+  } else {
+    const dots = document.createElement("span");
+    dots.className = "chat-typing-dots";
+    dots.innerHTML = "<span></span><span></span><span></span>";
+    wrap.append(dots);
+  }
+  return wrap;
 }
 
 function updateTypingIndicator() {
   const indicator = chatRoot?.querySelector("[data-chat-typing]");
   if (!indicator) return;
-  if (typingUsers.size === 0) {
+  indicator.replaceChildren();
+  if (typingUsers.size === 0 && recordingUsers.size === 0) {
     indicator.hidden = true;
-    indicator.innerHTML = "";
     return;
   }
   indicator.hidden = false;
-  const text = formatTypingText(typingUsers);
-  indicator.innerHTML = `<span>${text}</span><span class="chat-typing-dots"><span></span><span></span><span></span></span>`;
+  if (typingUsers.size > 0) {
+    indicator.append(
+      buildActivityBlock(typingUsers, {
+        singleVerb: "печатает...",
+        pluralVerb: "печатают...",
+        isVoice: false,
+      }),
+    );
+  }
+  if (recordingUsers.size > 0) {
+    indicator.append(
+      buildActivityBlock(recordingUsers, {
+        singleVerb: "записывает ГС...",
+        pluralVerb: "записывают ГС...",
+        isVoice: true,
+      }),
+    );
+  }
 }
 
-function handleTypingStart(userId) {
-  if (!activeChat) return;
-  // Не показываем индикатор для себя
-  if (userId === currentUserId) return;
-  // Для ИИ-чатов не показываем (ИИ не печатает, он генерирует)
-  if (activeChat.type === "ai_personal") return;
-  // Получаем имя пользователя
-  let name = "Собеседник";
-  if (activeChat.peer && activeChat.peer.id === userId) {
-    name = activeChat.peer.display_name;
-  } else if (activeChat.type === "group") {
-    // TODO: для групп получить имя из списка участников
-    name = `Участник ${userId}`;
+function resolveActivityUser(userId, userObj) {
+  if (userObj?.display_name) {
+    return {
+      id: userId,
+      display_name: userObj.display_name,
+      avatar_url: userObj.avatar_url || null,
+    };
   }
-  typingUsers.set(userId, { name, timeout: null });
-  // Авто-очистка через 3 сек если не придет stop
+  if (activeChat?.peer && activeChat.peer.id === userId) {
+    return {
+      id: userId,
+      display_name: activeChat.peer.display_name,
+      avatar_url: activeChat.peer.avatar_url || null,
+    };
+  }
+  return { id: userId, display_name: `Участник`, avatar_url: null };
+}
+
+function handleTypingStart(userId, userObj) {
+  if (!activeChat || userId === currentUserId || activeChat.type === "ai_personal") return;
+  const existing = typingUsers.get(userId);
+  if (existing?.timeout) window.clearTimeout(existing.timeout);
+  const info = resolveActivityUser(userId, userObj);
   const timeout = window.setTimeout(() => {
     typingUsers.delete(userId);
     updateTypingIndicator();
   }, 3500);
-  typingUsers.get(userId).timeout = timeout;
+  typingUsers.set(userId, { ...info, timeout });
   updateTypingIndicator();
 }
 
@@ -1135,6 +1349,416 @@ function handleTypingStop(userId) {
   if (entry?.timeout) window.clearTimeout(entry.timeout);
   typingUsers.delete(userId);
   updateTypingIndicator();
+}
+
+function handleVoiceRecordingStart(userId, userObj) {
+  if (!activeChat || userId === currentUserId || activeChat.type === "ai_personal") return;
+  const existing = recordingUsers.get(userId);
+  if (existing?.timeout) window.clearTimeout(existing.timeout);
+  const info = resolveActivityUser(userId, userObj);
+  const timeout = window.setTimeout(() => {
+    recordingUsers.delete(userId);
+    updateTypingIndicator();
+  }, 5500);
+  recordingUsers.set(userId, { ...info, timeout });
+  updateTypingIndicator();
+}
+
+function handleVoiceRecordingStop(userId) {
+  const entry = recordingUsers.get(userId);
+  if (entry?.timeout) window.clearTimeout(entry.timeout);
+  recordingUsers.delete(userId);
+  updateTypingIndicator();
+}
+
+function applyLiveUserProfileUpdate(updatedUser) {
+  if (!updatedUser?.id) return;
+  const uid = Number(updatedUser.id);
+  for (const chat of chatItems) {
+    if (chat.peer?.id === uid) {
+      chat.peer.display_name = updatedUser.display_name;
+      chat.peer.username = updatedUser.username;
+      chat.peer.avatar_url = updatedUser.avatar_url;
+    }
+    if (chat.latest_message?.sender?.id === uid) {
+      chat.latest_message.sender.display_name = updatedUser.display_name;
+      chat.latest_message.sender.username = updatedUser.username;
+      chat.latest_message.sender.avatar_url = updatedUser.avatar_url;
+    }
+  }
+  for (const msg of messages) {
+    if (msg.sender?.id === uid) {
+      msg.sender.display_name = updatedUser.display_name;
+      msg.sender.username = updatedUser.username;
+      msg.sender.avatar_url = updatedUser.avatar_url;
+    }
+  }
+  rememberChatList();
+  renderChatList();
+  if (activeChat) {
+    setHeader(activeChat);
+    renderMessages();
+  }
+}
+
+/* ================= МОДАЛКА СОЗДАНИЯ ГРУППЫ ================= */
+
+async function openCreateGroupModal() {
+  document.querySelector("[data-chat-modal]")?.remove();
+  const friendsRes = await api("/api/social/friends").catch(() => ({ friends: [] }));
+  const friends = (friendsRes.friends || []).map((item) => item.user || item);
+  const selected = new Map(); // id -> user
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "chat-modal-backdrop";
+  backdrop.dataset.chatModal = "create-group";
+  backdrop.innerHTML = `
+    <div class="chat-modal-card" role="dialog" aria-modal="true" aria-label="Создать группу">
+      <div class="chat-modal-head">
+        <h3>Новая группа</h3>
+        <button type="button" class="chat-modal-close" data-modal-close>×</button>
+      </div>
+      <input type="text" class="chat-modal-input" data-group-title maxlength="120" placeholder="Название группы (обязательно)">
+      <textarea class="chat-modal-textarea" data-group-desc maxlength="300" placeholder="Описание группы (необязательно)"></textarea>
+      <div class="chat-modal-chips" data-group-chips></div>
+      <input type="search" class="chat-modal-input" data-group-search placeholder="Поиск пользователей по @username или имени...">
+      <div class="chat-modal-scroll" data-group-candidates></div>
+      <button type="button" class="chat-modal-btn" data-group-submit disabled>Создать группу (минимум 1 участник)</button>
+    </div>
+  `;
+  document.body.append(backdrop);
+
+  const titleInput = backdrop.querySelector("[data-group-title]");
+  const descInput = backdrop.querySelector("[data-group-desc]");
+  const searchInput = backdrop.querySelector("[data-group-search]");
+  const chipsBox = backdrop.querySelector("[data-group-chips]");
+  const listBox = backdrop.querySelector("[data-group-candidates]");
+  const submitBtn = backdrop.querySelector("[data-group-submit]");
+
+  function syncFormState() {
+    chipsBox.replaceChildren();
+    for (const user of selected.values()) {
+      const chip = document.createElement("span");
+      chip.className = "chat-modal-chip";
+      chip.textContent = `${user.display_name} (@${user.username})`;
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.textContent = "×";
+      rm.addEventListener("click", () => {
+        selected.delete(user.id);
+        syncFormState();
+        renderCandidates(currentCandidates);
+      });
+      chip.append(rm);
+      chipsBox.append(chip);
+    }
+    const ready = titleInput.value.trim().length > 0 && selected.size >= 1;
+    submitBtn.disabled = !ready;
+    submitBtn.textContent =
+      selected.size >= 1
+        ? `Создать группу (${selected.size + 1} участн.)`
+        : "Создать группу (выберите от 1 чел.)";
+  }
+
+  let currentCandidates = [...friends];
+
+  function renderCandidates(users) {
+    currentCandidates = users;
+    listBox.replaceChildren();
+    if (!users.length) {
+      const empty = document.createElement("div");
+      empty.className = "chat-list-empty";
+      empty.textContent = "Пользователи не найдены. Введите @username в поиске выше.";
+      listBox.append(empty);
+      return;
+    }
+    for (const user of users) {
+      if (user.id === currentUserId) continue;
+      const row = document.createElement("div");
+      row.className = "chat-member-row";
+      const info = document.createElement("div");
+      info.className = "chat-member-info";
+      info.append(avatar(user));
+      const meta = document.createElement("div");
+      meta.className = "chat-member-meta";
+      const strong = document.createElement("strong");
+      strong.textContent = user.display_name;
+      const sub = document.createElement("span");
+      sub.textContent = `@${user.username}`;
+      meta.append(strong, sub);
+      info.append(meta);
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      const isAdded = selected.has(user.id);
+      toggleBtn.className = `chat-modal-btn is-small${isAdded ? " is-danger" : ""}`;
+      toggleBtn.textContent = isAdded ? "Убрать" : "Добавить";
+      toggleBtn.addEventListener("click", () => {
+        if (selected.has(user.id)) selected.delete(user.id);
+        else selected.set(user.id, user);
+        syncFormState();
+        renderCandidates(currentCandidates);
+      });
+
+      row.append(info, toggleBtn);
+      listBox.append(row);
+    }
+  }
+
+  let searchTimer = null;
+  searchInput.addEventListener("input", () => {
+    window.clearTimeout(searchTimer);
+    const query = searchInput.value.trim();
+    if (!query) {
+      renderCandidates(friends);
+      return;
+    }
+    searchTimer = window.setTimeout(async () => {
+      try {
+        const res = await api(`/api/social/search?q=${encodeURIComponent(query)}`);
+        const found = (res.users || res.results || []).map((u) => u.user || u);
+        renderCandidates(found);
+      } catch {
+        // Игнорируем промежуточные ошибки ввода
+      }
+    }, 250);
+  });
+
+  titleInput.addEventListener("input", syncFormState);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop || e.target.closest("[data-modal-close]")) {
+      backdrop.remove();
+    }
+  });
+
+  submitBtn.addEventListener("click", async () => {
+    const prevLabel = submitBtn.textContent;
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Создание...";
+    try {
+      const result = await api("/api/chat/groups", {
+        method: "POST",
+        body: {
+          title: titleInput.value.trim(),
+          description: descInput.value.trim() || null,
+          member_ids: Array.from(selected.keys()),
+        },
+      });
+      backdrop.remove();
+      await loadChatList();
+      if (result.chat) await openChat(result.chat);
+      showSuccess("Группа создана.");
+    } catch (error) {
+      submitBtn.textContent = prevLabel;
+      syncFormState();
+      showError(error);
+    }
+  });
+
+  renderCandidates(friends);
+  titleInput.focus();
+}
+
+/* ================= МОДАЛКА УПРАВЛЕНИЯ ГРУППОЙ ================= */
+
+async function openGroupInfoModal(chat) {
+  document.querySelector("[data-chat-modal]")?.remove();
+  const membersData = await api(`/api/chat/${chat.id}/members`);
+  let members = membersData.members || [];
+  const myEntry = members.find((m) => m.user.id === currentUserId);
+  const canManage = myEntry && (myEntry.role === "owner" || myEntry.role === "admin");
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "chat-modal-backdrop";
+  backdrop.dataset.chatModal = "group-info";
+  backdrop.innerHTML = `
+    <div class="chat-modal-card" role="dialog" aria-modal="true" aria-label="Информация о группе">
+      <div class="chat-modal-head">
+        <h3>${chat.title || "Группа"}</h3>
+        <button type="button" class="chat-modal-close" data-modal-close>×</button>
+      </div>
+      ${
+        canManage
+          ? `<input type="text" class="chat-modal-input" data-edit-group-title maxlength="120" value="${(chat.title || "").replaceAll('"', "&quot;")}">
+             <textarea class="chat-modal-textarea" data-edit-group-desc maxlength="300" placeholder="Описание группы">${chat.description || ""}</textarea>
+             <button type="button" class="chat-modal-btn is-small" data-save-group-info>Сохранить название и описание</button>
+             <input type="search" class="chat-modal-input" data-add-member-search placeholder="Добавить участника по @username или имени...">
+             <div class="chat-modal-scroll" data-add-member-results hidden></div>`
+          : chat.description
+            ? `<p style="margin:0;color:#a5acbe;font-size:13px;line-height:1.5;">${chat.description}</p>`
+            : ""
+      }
+      <div style="font-size:12px;color:#8e96aa;font-weight:700;">Участники (${members.length})</div>
+      <div class="chat-modal-scroll" data-group-members-list></div>
+      <button type="button" class="chat-modal-btn is-danger" data-leave-group>Выйти из группы</button>
+    </div>
+  `;
+  document.body.append(backdrop);
+
+  const membersList = backdrop.querySelector("[data-group-members-list]");
+
+  function renderMembersList() {
+    membersList.replaceChildren();
+    for (const item of members) {
+      const row = document.createElement("div");
+      row.className = "chat-member-row";
+      const info = document.createElement("div");
+      info.className = "chat-member-info";
+      info.append(avatar(item.user));
+      const meta = document.createElement("div");
+      meta.className = "chat-member-meta";
+      const strong = document.createElement("strong");
+      strong.textContent = item.user.display_name;
+      const sub = document.createElement("span");
+      sub.textContent = `@${item.user.username} · ${item.online ? "в сети" : "не в сети"}`;
+      meta.append(strong, sub);
+      info.append(meta);
+      row.append(info);
+
+      const right = document.createElement("div");
+      right.style.display = "flex";
+      right.style.alignItems = "center";
+      right.style.gap = "6px";
+      if (item.role !== "member") {
+        const badge = document.createElement("span");
+        badge.className = "chat-role-badge";
+        badge.textContent = item.role === "owner" ? "Владелец" : "Админ";
+        right.append(badge);
+      }
+      if (canManage && item.user.id !== currentUserId && item.role !== "owner") {
+        const kickBtn = document.createElement("button");
+        kickBtn.type = "button";
+        kickBtn.className = "chat-modal-btn is-danger is-small";
+        kickBtn.textContent = "Кикнуть";
+        kickBtn.addEventListener("click", async () => {
+          kickBtn.disabled = true;
+          try {
+            await api(`/api/chat/${chat.id}/members/${item.user.id}`, { method: "DELETE" });
+            members = members.filter((m) => m.user.id !== item.user.id);
+            renderMembersList();
+            await loadChatList();
+          } catch (error) {
+            kickBtn.disabled = false;
+            showError(error);
+          }
+        });
+        right.append(kickBtn);
+      }
+      row.append(right);
+      membersList.append(row);
+    }
+  }
+
+  if (canManage) {
+  backdrop.querySelector("[data-save-group-info]")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const newTitle = backdrop.querySelector("[data-edit-group-title]").value.trim();
+        const newDesc = backdrop.querySelector("[data-edit-group-desc]").value.trim();
+        const res = await api(`/api/chat/${chat.id}`, {
+          method: "PATCH",
+          body: { title: newTitle, description: newDesc },
+        });
+        if (res.chat) {
+          Object.assign(chat, res.chat);
+          if (activeChat?.id === chat.id) {
+            Object.assign(activeChat, res.chat);
+            setHeader(activeChat);
+          }
+          backdrop.querySelector(".chat-modal-head h3").textContent = res.chat.title || "Группа";
+        }
+        await loadChatList();
+        showSuccess("Данные группы обновлены.");
+      } catch (error) {
+        showError(error);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    const addSearch = backdrop.querySelector("[data-add-member-search]");
+    const addResults = backdrop.querySelector("[data-add-member-results]");
+    let addTimer = null;
+    addSearch?.addEventListener("input", () => {
+      window.clearTimeout(addTimer);
+      const q = addSearch.value.trim();
+      if (!q) {
+        addResults.hidden = true;
+        addResults.replaceChildren();
+        return;
+      }
+      addTimer = window.setTimeout(async () => {
+        try {
+          const res = await api(`/api/social/search?q=${encodeURIComponent(q)}`);
+          const existingIds = new Set(members.map((m) => m.user.id));
+          const candidates = (res.users || res.results || [])
+            .map((u) => u.user || u)
+            .filter((u) => !existingIds.has(u.id));
+          addResults.hidden = candidates.length === 0;
+          addResults.replaceChildren();
+          for (const candidate of candidates) {
+            const r = document.createElement("div");
+            r.className = "chat-member-row";
+            r.innerHTML = `<div class="chat-member-info"><div class="chat-member-meta"><strong>${candidate.display_name}</strong><span>@${candidate.username}</span></div></div>`;
+            const addBtn = document.createElement("button");
+            addBtn.type = "button";
+            addBtn.className = "chat-modal-btn is-small";
+            addBtn.textContent = "Добавить";
+            addBtn.addEventListener("click", async () => {
+              addBtn.disabled = true;
+              try {
+                const updated = await api(`/api/chat/${chat.id}/members`, {
+                  method: "POST",
+                  body: { user_ids: [candidate.id] },
+                });
+                members = updated.members || members;
+                addSearch.value = "";
+                addResults.hidden = true;
+                renderMembersList();
+                await loadChatList();
+              } catch (error) {
+                addBtn.disabled = false;
+                showError(error);
+              }
+            });
+            r.append(addBtn);
+            addResults.append(r);
+          }
+        } catch {
+          // Игнорируем ошибку поиска
+        }
+      }, 250);
+    });
+  }
+
+  backdrop.querySelector("[data-leave-group]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api(`/api/chat/${chat.id}/members/${currentUserId}`, { method: "DELETE" });
+      backdrop.remove();
+      document.body.classList.remove("mobile-chat-open");
+      activeChat = null;
+      chatRoot.querySelector("[data-chat-header]").hidden = true;
+      chatRoot.querySelector("[data-chat-form]").hidden = true;
+      chatRoot.querySelector("[data-chat-empty]").hidden = false;
+      chatRoot.querySelector("[data-chat-empty]").style.display = "";
+      chatRoot.querySelector("[data-chat-messages]").replaceChildren();
+      await loadChatList();
+    } catch (error) {
+      btn.disabled = false;
+      showError(error);
+    }
+  });
+
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop || e.target.closest("[data-modal-close]")) {
+      backdrop.remove();
+    }
+  });
+
+  renderMembersList();
 }
 
 function handleSocketMessage(event) {
@@ -1201,9 +1825,31 @@ function handleSocketMessage(event) {
       chatHistoryCache.set(payload.chat_id, { ...cached, messages: deleted });
     }
   } else if (payload.type === "chat.typing" && activeChat?.id === payload.chat_id) {
-    handleTypingStart(payload.user_id);
+    handleTypingStart(payload.user_id, payload.user);
   } else if (payload.type === "chat.typing.stop" && activeChat?.id === payload.chat_id) {
     handleTypingStop(payload.user_id);
+  } else if (payload.type === "chat.voice_recording" && activeChat?.id === payload.chat_id) {
+    handleVoiceRecordingStart(payload.user_id, payload.user);
+  } else if (payload.type === "chat.voice_recording.stop" && activeChat?.id === payload.chat_id) {
+    handleVoiceRecordingStop(payload.user_id);
+  } else if (
+    payload.type === "chat.group.created" ||
+    payload.type === "chat.group.updated"
+  ) {
+    scheduleChatListRefresh();
+  } else if (payload.type === "chat.group.member_removed") {
+    if (payload.user_id === currentUserId && activeChat?.id === payload.chat_id) {
+      document.body.classList.remove("mobile-chat-open");
+      activeChat = null;
+      chatRoot.querySelector("[data-chat-header]").hidden = true;
+      chatRoot.querySelector("[data-chat-form]").hidden = true;
+      chatRoot.querySelector("[data-chat-empty]").hidden = false;
+      chatRoot.querySelector("[data-chat-empty]").style.display = "";
+      chatRoot.querySelector("[data-chat-messages]").replaceChildren();
+    }
+    scheduleChatListRefresh();
+  } else if (payload.type === "user.profile.updated" && payload.user) {
+    applyLiveUserProfileUpdate(payload.user);
   } else if (payload.type === "ai.stream.start" && activeChat?.id === payload.chat_id) {
     const placeholder = {
       id: `stream-${payload.stream_id}`,
@@ -1253,7 +1899,7 @@ function handleSocketMessage(event) {
     window.PulseCore.showToast({ message: payload.detail || "Ошибка чата.", type: "error" });
   }
 }
-/** функция синхронизации WebSocket-соединения **/
+
 function syncSocket() {
   const token = getToken();
   if (token === socketToken) return;
@@ -1268,7 +1914,7 @@ function syncSocket() {
   messages = [];
   replyTarget = null;
   editingMessageId = null;
-  typingUsers.clear();
+  clearActivityIndicators();
   if (typingIdleTimer) { window.clearTimeout(typingIdleTimer); typingIdleTimer = null; }
   activeHasMore = false;
   chatOpenSequence += 1;
@@ -1294,7 +1940,6 @@ function syncSocket() {
   });
   bootstrap().catch(showError);
 }
-
 
 async function bootstrap() {
   const token = getToken();
