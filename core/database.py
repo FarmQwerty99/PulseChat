@@ -129,30 +129,27 @@ if not IS_POSTGRESQL:
         cursor.execute("PRAGMA busy_timeout=30000;")
         cursor.close()
 
+
 async def init_db() -> dict[str, str]:
     try:
         async with asyncio.timeout(DATABASE_OPERATION_TIMEOUT):
             async with engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
-            async with asyncio.timeout(DATABASE_OPERATION_TIMEOUT):
-                async with engine.begin() as connection:
-                    await connection.run_sync(Base.metadata.create_all)
-                    if IS_POSTGRESQL:
-                        await connection.execute(
-                            text(
-                             "ALTER TABLE chats "
-                                "ADD COLUMN IF NOT EXISTS description VARCHAR(300)"
-                            )
+                if IS_POSTGRESQL:
+                    await connection.execute(
+                        text(
+                            "ALTER TABLE chats "
+                            "ADD COLUMN IF NOT EXISTS description VARCHAR(300)"
                         )
-                    else:
-                        cols = (
-                            await connection.execute(text("PRAGMA table_info(chats)"))
-                        ).fetchall()
+                    )
+                else:
+                    cols = (
+                        await connection.execute(text("PRAGMA table_info(chats)"))
+                    ).fetchall()
                     if not any(col[1] == "description" for col in cols):
                         await connection.execute(
                             text("ALTER TABLE chats ADD COLUMN description VARCHAR(300)")
-                        )    
-
+                        )
 
         logger.info("Database schema is ready", extra={"module_context": "database"})
         return {
