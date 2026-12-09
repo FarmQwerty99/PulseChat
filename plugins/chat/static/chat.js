@@ -16,6 +16,8 @@ let socket = null;
 let socketToken = null;
 let typingTimer = null;
 let typingIdleTimer = null;
+let typingUsers = new Map(); // user_id -> { name, timeout }
+let lastInputLength = 0;
 let replyTarget = null;
 let editingMessageId = null;
 let tokenPoll = null;
@@ -100,6 +102,7 @@ function registerViews() {
         <p>Выберите беседу, чтобы увидеть сообщения.</p>
       </div>
       <header class="chat-header" data-chat-header hidden>
+        <button type="button" class="chat-back-button" data-chat-action="back-to-list" aria-label="Назад к списку чатов">←</button>
         <div class="chat-header-user" data-chat-header-user></div>
         <div class="chat-header-actions">
           <span class="chat-header-status" data-chat-status></span>
@@ -108,6 +111,7 @@ function registerViews() {
       </header>
       <button type="button" class="chat-load-older" data-chat-load-older hidden>Загрузить предыдущие сообщения</button>
       <div class="chat-messages" data-chat-messages aria-live="polite"></div>
+      <div class="chat-typing-indicator" data-chat-typing hidden></div>
       <div class="chat-reply-preview" data-chat-reply hidden></div>
       <form class="chat-composer" data-chat-form hidden>
         <label class="chat-composer-field">
@@ -135,6 +139,7 @@ function bindUI() {
     if (!item) return;
     const chat = chatItems.find((candidate) => candidate.id === Number(item.dataset.chatId));
     if (chat) openChat(chat).catch(showError);
+    
   });
   chatRoot?.addEventListener("click", (event) => {
     const trigger = event.target.closest("[data-chat-menu-trigger]");
@@ -146,7 +151,8 @@ function bindUI() {
       if (menu === openMessageMenu) closeMessageMenu();
       else if (row && menu) openMessageActions(menu, trigger, row);
       return;
-    }
+      }
+    
 
     const actionMenu = event.target.closest(".chat-message-actions");
     if (actionMenu && event.target.closest("[data-admin-report]")) {
@@ -171,6 +177,10 @@ function bindUI() {
       clearAiHistory().catch(showError);
     } else if (action === "load-older") {
       loadOlderMessages().catch(showError);
+    } else if (action === "back-to-list") {
+      document.body.classList.remove("mobile-chat-open");
+      activeChat = null;
+      renderChatList();
     }
   });
   chatRoot?.addEventListener("contextmenu", (event) => {
@@ -208,7 +218,13 @@ function bindUI() {
   input?.addEventListener("input", () => {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
-    sendTyping();
+    const len = input.value.length;
+    if (len > 0 && lastInputLength === 0) {
+      sendTyping();
+    } else if (len === 0 && lastInputLength > 0) {
+      stopTyping();
+    }
+    lastInputLength = len;
   });
   input?.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -342,7 +358,8 @@ function renderChatList() {
       (chat.type === "ai_personal" ? "Ваш личный ассистент" : `@${chat.peer?.username || ""}`);
     content.append(heading, preview);
     button.append(content);
-    if (chat.peer) {
+    // Показываем статус для обычных чатов (peer) и для ИИ-чатов (всегда онлайн)
+    if (chat.peer || chat.type === "ai_personal") {
       const status = document.createElement("span");
       status.className = `chat-online-dot${chat.online ? " is-online" : ""}`;
       status.title = chat.online_status || "не в сети";
@@ -550,8 +567,13 @@ function setHeader(chat) {
   identity.append(name, handle);
   userBlock.append(identity);
   const status = header.querySelector("[data-chat-status]");
-  status.textContent = chat.type === "ai_personal" ? "персональный чат" : chat.online_status || "не в сети";
-  status.classList.toggle("is-online", Boolean(chat.online));
+  if (chat.type === "ai_personal") {
+    status.textContent = "в сети";
+    status.classList.add("is-online");
+  } else {
+    status.textContent = chat.online_status || "не в сети";
+    status.classList.toggle("is-online", Boolean(chat.online));
+  }
   header.querySelector("[data-chat-clear-ai]").hidden = chat.type !== "ai_personal";
   header.querySelector("[data-chat-clear-ai]").dataset.chatAction = "clear-ai";
   chatRoot.querySelector("[data-chat-load-older]").hidden = true;
@@ -696,14 +718,25 @@ function updateChatListFromMessage(message) {
   rememberChatList();
   renderChatList();
 }
-
+function closeMobileChat() {
+  document.body.classList.remove("mobile-chat-open");
+  activeChat = null;
+  renderChatList();
+}
 async function openChat(chat) {
   const ownerToken = getToken();
   rememberActiveChat();
   const sequence = ++chatOpenSequence;
+  // Очищаем индикатор печати при смене чата
+  typingUsers.clear();
+  const indicator = chatRoot?.querySelector("[data-chat-typing]");
+  if (indicator) { indicator.hidden = true; indicator.innerHTML = ""; }
+  if (typingIdleTimer) { window.clearTimeout(typingIdleTimer); typingIdleTimer = null; }
   activeChat = chat;
+  document.body.classList.add("mobile-chat-open");
   replyTarget = null;
   editingMessageId = null;
+  lastInputLength = 0;
   const emptyState = chatRoot.querySelector("[data-chat-empty]");
   if (emptyState) {
     emptyState.hidden = true;
@@ -919,6 +952,8 @@ async function sendCurrentMessage() {
   renderMessages({ scrollToBottom: true });
   input.value = "";
   input.style.height = "auto";
+  lastInputLength = 0;
+  stopTyping(); // Останавливаем индикатор печати при отправке
   replyTarget = null;
   updateReplyPreview();
   try {
@@ -1033,18 +1068,73 @@ async function clearAiHistory() {
 
 function sendTyping() {
   if (!activeChat || !socket || socket.readyState !== WebSocket.OPEN) return;
-  if (typingTimer) return;
+  if (activeChat.type === "ai_personal") return; // ИИ не нужно знать, что мы печатаем
   socket.send({ type: "chat.typing", chat_id: activeChat.id });
+  if (typingTimer) window.clearTimeout(typingTimer);
   typingTimer = window.setTimeout(() => {
     typingTimer = null;
   }, 1200);
-  window.clearTimeout(typingIdleTimer);
-  typingIdleTimer = window.setTimeout(() => {
-    const status = chatRoot.querySelector("[data-chat-status]");
-    if (status && activeChat) {
-      status.textContent = activeChat.online_status || "не в сети";
-    }
-  }, 3200);
+}
+
+function stopTyping() {
+  if (!activeChat || !socket || socket.readyState !== WebSocket.OPEN) return;
+  if (activeChat.type === "ai_personal") return;
+  socket.send({ type: "chat.typing.stop", chat_id: activeChat.id });
+  if (typingTimer) {
+    window.clearTimeout(typingTimer);
+    typingTimer = null;
+  }
+}
+
+function formatTypingText(users) {
+  const names = Array.from(users.values()).map(u => u.name);
+  if (names.length === 1) return `${names[0]} печатает...`;
+  if (names.length === 2) return `${names[0]} и ${names[1]} печатают...`;
+  return `${names[0]}, ${names[1]} и ещё ${names.length - 2} печатают...`;
+}
+
+function updateTypingIndicator() {
+  const indicator = chatRoot?.querySelector("[data-chat-typing]");
+  if (!indicator) return;
+  if (typingUsers.size === 0) {
+    indicator.hidden = true;
+    indicator.innerHTML = "";
+    return;
+  }
+  indicator.hidden = false;
+  const text = formatTypingText(typingUsers);
+  indicator.innerHTML = `<span>${text}</span><span class="chat-typing-dots"><span></span><span></span><span></span></span>`;
+}
+
+function handleTypingStart(userId) {
+  if (!activeChat) return;
+  // Не показываем индикатор для себя
+  if (userId === currentUserId) return;
+  // Для ИИ-чатов не показываем (ИИ не печатает, он генерирует)
+  if (activeChat.type === "ai_personal") return;
+  // Получаем имя пользователя
+  let name = "Собеседник";
+  if (activeChat.peer && activeChat.peer.id === userId) {
+    name = activeChat.peer.display_name;
+  } else if (activeChat.type === "group") {
+    // TODO: для групп получить имя из списка участников
+    name = `Участник ${userId}`;
+  }
+  typingUsers.set(userId, { name, timeout: null });
+  // Авто-очистка через 3 сек если не придет stop
+  const timeout = window.setTimeout(() => {
+    typingUsers.delete(userId);
+    updateTypingIndicator();
+  }, 3500);
+  typingUsers.get(userId).timeout = timeout;
+  updateTypingIndicator();
+}
+
+function handleTypingStop(userId) {
+  const entry = typingUsers.get(userId);
+  if (entry?.timeout) window.clearTimeout(entry.timeout);
+  typingUsers.delete(userId);
+  updateTypingIndicator();
 }
 
 function handleSocketMessage(event) {
@@ -1111,14 +1201,9 @@ function handleSocketMessage(event) {
       chatHistoryCache.set(payload.chat_id, { ...cached, messages: deleted });
     }
   } else if (payload.type === "chat.typing" && activeChat?.id === payload.chat_id) {
-    const status = chatRoot.querySelector("[data-chat-status]");
-    status.textContent = "печатает...";
-    status.classList.add("is-typing");
-    window.clearTimeout(typingIdleTimer);
-    typingIdleTimer = window.setTimeout(() => {
-      status.textContent = activeChat?.online_status || "не в сети";
-      status.classList.remove("is-typing");
-    }, 3200);
+    handleTypingStart(payload.user_id);
+  } else if (payload.type === "chat.typing.stop" && activeChat?.id === payload.chat_id) {
+    handleTypingStop(payload.user_id);
   } else if (payload.type === "ai.stream.start" && activeChat?.id === payload.chat_id) {
     const placeholder = {
       id: `stream-${payload.stream_id}`,
@@ -1168,7 +1253,7 @@ function handleSocketMessage(event) {
     window.PulseCore.showToast({ message: payload.detail || "Ошибка чата.", type: "error" });
   }
 }
-
+/** функция синхронизации WebSocket-соединения **/
 function syncSocket() {
   const token = getToken();
   if (token === socketToken) return;
@@ -1179,9 +1264,12 @@ function syncSocket() {
   chatListRequests.clear();
   chatItems = [];
   activeChat = null;
+  document.body.classList.remove("mobile-chat-open");
   messages = [];
   replyTarget = null;
   editingMessageId = null;
+  typingUsers.clear();
+  if (typingIdleTimer) { window.clearTimeout(typingIdleTimer); typingIdleTimer = null; }
   activeHasMore = false;
   chatOpenSequence += 1;
   if (chatRoot) {
@@ -1206,6 +1294,7 @@ function syncSocket() {
   });
   bootstrap().catch(showError);
 }
+
 
 async function bootstrap() {
   const token = getToken();

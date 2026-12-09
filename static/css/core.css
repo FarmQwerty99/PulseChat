@@ -111,14 +111,85 @@ button:hover, button:active { transform: none !important; }
 @keyframes modal-exit { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(8px) scale(.985); } }
 @keyframes button-spin { to { transform: rotate(360deg); } }
 @media (max-width: 700px) {
-  .topbar { height: 60px; flex-basis: 60px; padding: 0 16px; }
-  .workspace { grid-template-columns: 1fr; min-height: calc(100vh - 60px); }
-  .sidebar { display: none; }
-  .conversation { min-height: 500px; padding: 24px; }
-  .welcome-copy { font-size: 12px; }
+  body, .app-shell {
+    height: 100dvh;
+    min-height: 100dvh;
+    overflow: hidden;
+  }
+  .topbar {
+    height: 54px;
+    flex-basis: 54px;
+    padding: 0 14px;
+  }
+  .workspace {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    height: calc(100dvh - 54px);
+    overflow: hidden;
+  }
+  /* По умолчанию на телефоне показываем список чатов, а правую область прячем */
+  .sidebar {
+    display: flex;
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border-right: 0;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+  .chat-list-container {
+    overflow-y: auto;
+  }
+  .conversation {
+    display: None !important;
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    padding: 16px;
+  }
+
+  /* Когда чат открыт (класс ставит chat.js) — прячем список и шапку сайта, открываем переписку на весь экран */
+  body.mobile-chat-open .topbar,
+  body.mobile-chat-open .sidebar {
+    display: none;
+  }
+  body.mobile-chat-open .workspace {
+    height: 100dvh;
+  }
+  body.mobile-chat-open .conversation {
+    display: block !important;
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+  }
+
+  /* Убираем автозум Safari на iPhone при нажатии в поиск и поля ввода */
+  .search-box input,
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+  .search-box {
+    height: 38px;
+  }
+  .icon-button,
+  .sidebar-footer [data-settings-open] {
+    width: 38px;
+    height: 38px;
+    flex-basis: 38px;
+  }
+
+  .welcome-copy { font-size: 13px; }
   .toast-region { top: 12px; right: 12px; width: calc(100vw - 24px); }
-  .modal-backdrop { padding: 12px; }
-  .modal-dialog { padding: 18px; }
+  .modal-backdrop { padding: 10px; align-items: end; }
+  .modal-dialog {
+    width: 100%;
+    max-height: 88dvh;
+    padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+    border-radius: 16px 16px 12px 12px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
