@@ -1,5 +1,5 @@
 const TOKEN_KEY = "pulsechat_access_token";
-const ADMIN_ROLES = new Set(["admin", "moderator"]);
+const ADMIN_ROLES = new Set(["admin", "moderator", "superadmin"]);
 const ROLE_LABELS = {
   user: "Пользователь",
   moderator: "Модератор",
@@ -236,11 +236,12 @@ function openAdminPanel() {
 }
 
 function adminMarkup() {
+  const canReadAudit = ["admin", "superadmin"].includes(currentUser?.global_role);
   const tabs = [
     ["overview", "Обзор"],
     ["reports", "Жалобы"],
     ["users", "Пользователи"],
-    ["audit", "Журнал аудита"],
+    ...(canReadAudit ? [["audit", "Журнал аудита"]] : []),
   ];
   return `<section class="admin-panel" aria-label="Панель модерации">
     <header class="admin-panel-header">
@@ -348,9 +349,15 @@ function renderUser(user, canChangeRoles) {
       ${["user", "moderator", "admin"].map((role) => `<option value="${role}"${role === user.global_role ? " selected" : ""}>${ROLE_LABELS[role]}</option>`).join("")}
     </select>`
     : "";
-  const banAction = user.is_banned
-    ? `<button type="button" class="admin-button" data-user-action="unban" data-user-id="${user.id}">Разбанить</button>`
-    : `<button type="button" class="admin-button is-danger" data-user-action="ban" data-user-id="${user.id}">Бан 24 ч</button>`;
+  const canBanTarget =
+    user.id !== currentUser?.id &&
+    user.global_role !== "superadmin" &&
+    (canChangeRoles || user.global_role === "user");
+  const banAction = !canBanTarget
+    ? ""
+    : user.is_banned
+      ? `<button type="button" class="admin-button" data-user-action="unban" data-user-id="${user.id}">Разбанить</button>`
+      : `<button type="button" class="admin-button is-danger" data-user-action="ban" data-user-id="${user.id}">Бан 24 ч</button>`;
   return `<article class="admin-user-row">
     <div class="admin-user-avatar">${escapeHtml((user.display_name || user.username || "?").slice(0, 1).toUpperCase())}</div>
     <div class="admin-user-identity"><strong>${escapeHtml(user.display_name)}</strong><span>@${escapeHtml(user.username)} · #${escapeHtml(user.public_id)}</span><small>${escapeHtml(user.email)}</small></div>
@@ -569,6 +576,23 @@ function reportMarkup(messageId, peer) {
 }
 
 function initialize() {
+  document.addEventListener("pulsechat:auth-state", () => {
+    const prevRole = currentUser?.global_role;
+    refreshAuthorization()
+      .then(() => {
+        const nextRole = currentUser?.global_role;
+        if (prevRole && nextRole && prevRole !== nextRole) {
+          if (ADMIN_ROLES.has(nextRole)) {
+            toast(`Вам назначена роль: ${ROLE_LABELS[nextRole] || nextRole}.`, "info");
+          } else {
+            toast("Права модерации были сняты.", "info");
+          }
+        }
+      })
+      .catch((error) => {
+        console.error("Unable to refresh the moderation role", error);
+      });
+  });
   if (!window.PulseCore) return;
   attachReportActions();
   document.addEventListener("pulsechat:auth-state", () => {

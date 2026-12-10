@@ -110,3 +110,8 @@ class GroupMemberItem(BaseModel):
 class GroupMembersResponse(BaseModel):
     chat_id: int
     members: list[GroupMemberItem]
+
+class GroupMemberRoleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["admin", "member"]

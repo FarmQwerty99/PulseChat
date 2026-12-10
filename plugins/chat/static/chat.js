@@ -269,9 +269,20 @@ function bindUI() {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
     const len = input.value.length;
-    if (len > 0 && lastInputLength === 0) {
-      sendTyping();
-    } else if (len === 0 && lastInputLength > 0) {
+    if (len > 0) {
+      if (!typingTimer) {
+        sendTyping();
+      }
+      if (typingIdleTimer) window.clearTimeout(typingIdleTimer);
+      typingIdleTimer = window.setTimeout(() => {
+        typingIdleTimer = null;
+        stopTyping();
+      }, 2500);
+    } else if (lastInputLength > 0) {
+      if (typingIdleTimer) {
+        window.clearTimeout(typingIdleTimer);
+        typingIdleTimer = null;
+      }
       stopTyping();
     }
     lastInputLength = len;
@@ -401,12 +412,19 @@ function renderChatList() {
           ? chat.title || "Группа"
           : chat.peer?.display_name || chat.title || "Чат";
     heading.append(title);
+
     if (chat.type === "ai_personal") {
       const badge = document.createElement("span");
       badge.className = "chat-ai-badge";
       badge.textContent = "AI";
       heading.append(badge);
+    } else if (chat.type === "group") {
+      const badge = document.createElement("span");
+      badge.className = "chat-group-badge";
+      badge.textContent = `ГРУППА · ${chat.member_count || 1}`;
+      heading.append(badge);
     }
+
     const preview = document.createElement("span");
     preview.className = "chat-list-preview";
     const latestMessage = chat.latest_message;
@@ -1219,7 +1237,7 @@ function sendTyping() {
   if (typingTimer) window.clearTimeout(typingTimer);
   typingTimer = window.setTimeout(() => {
     typingTimer = null;
-  }, 1200);
+  }, 1800);
 }
 
 function stopTyping() {
@@ -1229,6 +1247,10 @@ function stopTyping() {
   if (typingTimer) {
     window.clearTimeout(typingTimer);
     typingTimer = null;
+  }
+  if (typingIdleTimer) {
+    window.clearTimeout(typingIdleTimer);
+    typingIdleTimer = null;
   }
 }
 
@@ -1567,40 +1589,101 @@ async function openGroupInfoModal(chat) {
   const membersData = await api(`/api/chat/${chat.id}/members`);
   let members = membersData.members || [];
   const myEntry = members.find((m) => m.user.id === currentUserId);
+  const isOwner = myEntry?.role === "owner";
   const canManage = myEntry && (myEntry.role === "owner" || myEntry.role === "admin");
 
   const backdrop = document.createElement("div");
-  backdrop.className = "chat-modal-backdrop";
+  backdrop.className = "chat-drawer-backdrop";
   backdrop.dataset.chatModal = "group-info";
   backdrop.innerHTML = `
-    <div class="chat-modal-card" role="dialog" aria-modal="true" aria-label="Информация о группе">
-      <div class="chat-modal-head">
-        <h3>${chat.title || "Группа"}</h3>
-        <button type="button" class="chat-modal-close" data-modal-close>×</button>
+    <aside class="chat-drawer-panel" role="dialog" aria-modal="true" aria-label="Данные группы">
+      <header class="chat-drawer-header">
+        <button type="button" class="chat-drawer-close" data-modal-close aria-label="Закрыть">✕</button>
+        <h3>Данные группы</h3>
+      </header>
+
+      <div class="chat-drawer-scroll">
+        <section class="chat-drawer-hero">
+          <div class="chat-drawer-avatar">${(chat.title || "Г").slice(0, 1).toUpperCase()}</div>
+          <h4 class="chat-drawer-title" data-drawer-title>${chat.title || "Группа"}</h4>
+          <span class="chat-drawer-subtitle" data-drawer-count>Группа · ${pluralMembers(members.length)}</span>
+        </section>
+
+        <section class="chat-drawer-section">
+          <div class="chat-drawer-section-head">
+            <span>Описание и название</span>
+            ${canManage ? `<button type="button" class="chat-drawer-edit-toggle" data-toggle-edit-group>✎ Изменить</button>` : ""}
+          </div>
+          <div class="chat-drawer-desc-view" data-group-desc-view>
+            ${
+              chat.description
+                ? `<p class="chat-drawer-desc-text">${chat.description}</p>`
+                : `<p class="chat-drawer-desc-empty">Описание группы пока не добавлено</p>`
+            }
+          </div>
+          ${
+            canManage
+              ? `<form class="chat-drawer-edit-form" data-group-edit-form hidden>
+                   <label class="chat-drawer-label">Название группы
+                     <input type="text" class="chat-modal-input" data-edit-group-title maxlength="120" value="${(chat.title || "").replaceAll('"', "&quot;")}">
+                   </label>
+                   <label class="chat-drawer-label">Описание
+                     <textarea class="chat-modal-textarea" data-edit-group-desc maxlength="300" placeholder="Расскажите, о чём эта группа...">${chat.description || ""}</textarea>
+                   </label>
+                   <div class="chat-drawer-edit-actions">
+                     <button type="button" class="chat-modal-btn is-small is-ghost" data-cancel-edit-group>Отмена</button>
+                     <button type="submit" class="chat-modal-btn is-small" data-save-group-info>Сохранить</button>
+                   </div>
+                 </form>`
+              : ""
+          }
+        </section>
+
+        <section class="chat-drawer-section">
+          <div class="chat-drawer-section-head">
+            <span data-members-heading>Участники (${members.length})</span>
+          </div>
+          ${
+            canManage
+              ? `<div class="chat-drawer-add-box">
+                   <input type="search" class="chat-modal-input" data-add-member-search placeholder="+ Добавить участника по @username или имени...">
+                   <div class="chat-modal-scroll" data-add-member-results hidden></div>
+                 </div>`
+              : ""
+          }
+          <div class="chat-drawer-members" data-group-members-list></div>
+        </section>
+
+        <section class="chat-drawer-section is-danger-zone">
+          <button type="button" class="chat-drawer-leave-btn" data-leave-group>Выйти из группы</button>
+        </section>
       </div>
-      ${
-        canManage
-          ? `<input type="text" class="chat-modal-input" data-edit-group-title maxlength="120" value="${(chat.title || "").replaceAll('"', "&quot;")}">
-             <textarea class="chat-modal-textarea" data-edit-group-desc maxlength="300" placeholder="Описание группы">${chat.description || ""}</textarea>
-             <button type="button" class="chat-modal-btn is-small" data-save-group-info>Сохранить название и описание</button>
-             <input type="search" class="chat-modal-input" data-add-member-search placeholder="Добавить участника по @username или имени...">
-             <div class="chat-modal-scroll" data-add-member-results hidden></div>`
-          : chat.description
-            ? `<p style="margin:0;color:#a5acbe;font-size:13px;line-height:1.5;">${chat.description}</p>`
-            : ""
-      }
-      <div style="font-size:12px;color:#8e96aa;font-weight:700;">Участники (${members.length})</div>
-      <div class="chat-modal-scroll" data-group-members-list></div>
-      <button type="button" class="chat-modal-btn is-danger" data-leave-group>Выйти из группы</button>
-    </div>
+    </aside>
   `;
   document.body.append(backdrop);
+  requestAnimationFrame(() => backdrop.classList.add("is-open"));
+
+  const closeDrawer = () => {
+    backdrop.classList.remove("is-open");
+    window.setTimeout(() => backdrop.remove(), 200);
+  };
 
   const membersList = backdrop.querySelector("[data-group-members-list]");
+  const membersHeading = backdrop.querySelector("[data-members-heading]");
+  const drawerCount = backdrop.querySelector("[data-drawer-count]");
+
+  function syncCounters() {
+    membersHeading.textContent = `Участники (${members.length})`;
+    drawerCount.textContent = `Группа · ${pluralMembers(members.length)}`;
+  }
 
   function renderMembersList() {
+    syncCounters();
     membersList.replaceChildren();
-    for (const item of members) {
+    const roleOrder = { owner: 0, admin: 1, member: 2 };
+    const sorted = [...members].sort((a, b) => (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9));
+
+    for (const item of sorted) {
       const row = document.createElement("div");
       row.className = "chat-member-row";
       const info = document.createElement("div");
@@ -1609,7 +1692,9 @@ async function openGroupInfoModal(chat) {
       const meta = document.createElement("div");
       meta.className = "chat-member-meta";
       const strong = document.createElement("strong");
-      strong.textContent = item.user.display_name;
+      strong.textContent = item.user.id === currentUserId
+        ? `${item.user.display_name} (Вы)`
+        : item.user.display_name;
       const sub = document.createElement("span");
       sub.textContent = `@${item.user.username} · ${item.online ? "в сети" : "не в сети"}`;
       meta.append(strong, sub);
@@ -1617,43 +1702,96 @@ async function openGroupInfoModal(chat) {
       row.append(info);
 
       const right = document.createElement("div");
-      right.style.display = "flex";
-      right.style.alignItems = "center";
-      right.style.gap = "6px";
-      if (item.role !== "member") {
+      right.className = "chat-member-controls";
+
+      if (item.role === "owner") {
         const badge = document.createElement("span");
-        badge.className = "chat-role-badge";
-        badge.textContent = item.role === "owner" ? "Владелец" : "Админ";
+        badge.className = "chat-role-badge is-owner";
+        badge.textContent = "Владелец";
         right.append(badge);
-      }
-      if (canManage && item.user.id !== currentUserId && item.role !== "owner") {
-        const kickBtn = document.createElement("button");
-        kickBtn.type = "button";
-        kickBtn.className = "chat-modal-btn is-danger is-small";
-        kickBtn.textContent = "Кикнуть";
-        kickBtn.addEventListener("click", async () => {
-          kickBtn.disabled = true;
+      } else if (isOwner && item.user.id !== currentUserId) {
+        const roleSelect = document.createElement("select");
+        roleSelect.className = "chat-role-select";
+        roleSelect.innerHTML = `
+          <option value="member"${item.role === "member" ? " selected" : ""}>Участник</option>
+          <option value="admin"${item.role === "admin" ? " selected" : ""}>Админ</option>
+        `;
+        roleSelect.addEventListener("change", async () => {
+          const prevRole = item.role;
+          roleSelect.disabled = true;
           try {
-            await api(`/api/chat/${chat.id}/members/${item.user.id}`, { method: "DELETE" });
-            members = members.filter((m) => m.user.id !== item.user.id);
+            const res = await api(`/api/chat/${chat.id}/members/${item.user.id}/role`, {
+              method: "PATCH",
+              body: { role: roleSelect.value },
+            });
+            members = res.members || members;
             renderMembersList();
-            await loadChatList();
+            showSuccess("Роль участника обновлена.");
           } catch (error) {
-            kickBtn.disabled = false;
+            roleSelect.value = prevRole;
+            roleSelect.disabled = false;
             showError(error);
           }
         });
-        right.append(kickBtn);
+        right.append(roleSelect);
+      } else if (item.role === "admin") {
+        const badge = document.createElement("span");
+        badge.className = "chat-role-badge";
+        badge.textContent = "Админ";
+        right.append(badge);
       }
+
+      if (canManage && item.user.id !== currentUserId && item.role !== "owner") {
+        if (myEntry.role === "owner" || item.role === "member") {
+          const kickBtn = document.createElement("button");
+          kickBtn.type = "button";
+          kickBtn.className = "chat-kick-icon-btn";
+          kickBtn.title = "Исключить из группы";
+          kickBtn.textContent = "✕";
+          kickBtn.addEventListener("click", async () => {
+            kickBtn.disabled = true;
+            try {
+              await api(`/api/chat/${chat.id}/members/${item.user.id}`, { method: "DELETE" });
+              members = members.filter((m) => m.user.id !== item.user.id);
+              renderMembersList();
+              await loadChatList();
+            } catch (error) {
+              kickBtn.disabled = false;
+              showError(error);
+            }
+          });
+          right.append(kickBtn);
+        }
+      }
+
       row.append(right);
       membersList.append(row);
     }
   }
 
   if (canManage) {
-  backdrop.querySelector("[data-save-group-info]")?.addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
+    const editToggle = backdrop.querySelector("[data-toggle-edit-group]");
+    const descView = backdrop.querySelector("[data-group-desc-view]");
+    const editForm = backdrop.querySelector("[data-group-edit-form]");
+    const cancelEditBtn = backdrop.querySelector("[data-cancel-edit-group]");
+
+    editToggle?.addEventListener("click", () => {
+      const opening = editForm.hidden;
+      editForm.hidden = !opening;
+      descView.hidden = opening;
+      editToggle.textContent = opening ? "Закрыть" : "✎ Изменить";
+    });
+
+    cancelEditBtn?.addEventListener("click", () => {
+      editForm.hidden = true;
+      descView.hidden = false;
+      editToggle.textContent = "✎ Изменить";
+    });
+
+    editForm?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const saveBtn = backdrop.querySelector("[data-save-group-info]");
+      saveBtn.disabled = true;
       try {
         const newTitle = backdrop.querySelector("[data-edit-group-title]").value.trim();
         const newDesc = backdrop.querySelector("[data-edit-group-desc]").value.trim();
@@ -1667,14 +1805,21 @@ async function openGroupInfoModal(chat) {
             Object.assign(activeChat, res.chat);
             setHeader(activeChat);
           }
-          backdrop.querySelector(".chat-modal-head h3").textContent = res.chat.title || "Группа";
+          backdrop.querySelector("[data-drawer-title]").textContent = res.chat.title || "Группа";
+          backdrop.querySelector(".chat-drawer-avatar").textContent = (res.chat.title || "Г").slice(0, 1).toUpperCase();
+          descView.innerHTML = res.chat.description
+            ? `<p class="chat-drawer-desc-text">${res.chat.description}</p>`
+            : `<p class="chat-drawer-desc-empty">Описание группы пока не добавлено</p>`;
         }
+        editForm.hidden = true;
+        descView.hidden = false;
+        editToggle.textContent = "✎ Изменить";
         await loadChatList();
-        showSuccess("Данные группы обновлены.");
+        showSuccess("Данные группы сохранены.");
       } catch (error) {
         showError(error);
       } finally {
-        btn.disabled = false;
+        saveBtn.disabled = false;
       }
     });
 
@@ -1683,7 +1828,7 @@ async function openGroupInfoModal(chat) {
     let addTimer = null;
     addSearch?.addEventListener("input", () => {
       window.clearTimeout(addTimer);
-      const q = addSearch.value.trim();
+      const q = addSearch.value.trim().replace(/^@/, "");
       if (!q) {
         addResults.hidden = true;
         addResults.replaceChildren();
@@ -1692,16 +1837,33 @@ async function openGroupInfoModal(chat) {
       addTimer = window.setTimeout(async () => {
         try {
           const res = await api(`/api/social/search?q=${encodeURIComponent(q)}`);
+          const rawList = Array.isArray(res) ? res : (res.users || res.results || []);
           const existingIds = new Set(members.map((m) => m.user.id));
-          const candidates = (res.users || res.results || [])
+          const candidates = rawList
             .map((u) => u.user || u)
-            .filter((u) => !existingIds.has(u.id));
-          addResults.hidden = candidates.length === 0;
+            .filter((u) => u && !existingIds.has(u.id) && !(u.username || "").toLowerCase().includes("gemini"));
+          addResults.hidden = false;
           addResults.replaceChildren();
+          if (!candidates.length) {
+            addResults.innerHTML = `<div class="chat-list-empty">Никого не найдено</div>`;
+            return;
+          }
           for (const candidate of candidates) {
             const r = document.createElement("div");
             r.className = "chat-member-row";
-            r.innerHTML = `<div class="chat-member-info"><div class="chat-member-meta"><strong>${candidate.display_name}</strong><span>@${candidate.username}</span></div></div>`;
+            const info = document.createElement("div");
+            info.className = "chat-member-info";
+            info.append(avatar(candidate));
+            const meta = document.createElement("div");
+            meta.className = "chat-member-meta";
+            const strong = document.createElement("strong");
+            strong.textContent = candidate.display_name;
+            const sub = document.createElement("span");
+            sub.textContent = `@${candidate.username}`;
+            meta.append(strong, sub);
+            info.append(meta);
+            r.append(info);
+
             const addBtn = document.createElement("button");
             addBtn.type = "button";
             addBtn.className = "chat-modal-btn is-small";
@@ -1718,6 +1880,7 @@ async function openGroupInfoModal(chat) {
                 addResults.hidden = true;
                 renderMembersList();
                 await loadChatList();
+                showSuccess(`${candidate.display_name} добавлен(а) в группу.`);
               } catch (error) {
                 addBtn.disabled = false;
                 showError(error);
@@ -1727,7 +1890,7 @@ async function openGroupInfoModal(chat) {
             addResults.append(r);
           }
         } catch {
-          // Игнорируем ошибку поиска
+          // Игнорируем промежуточную ошибку ввода
         }
       }, 250);
     });
@@ -1738,7 +1901,7 @@ async function openGroupInfoModal(chat) {
     btn.disabled = true;
     try {
       await api(`/api/chat/${chat.id}/members/${currentUserId}`, { method: "DELETE" });
-      backdrop.remove();
+      closeDrawer();
       document.body.classList.remove("mobile-chat-open");
       activeChat = null;
       chatRoot.querySelector("[data-chat-header]").hidden = true;
@@ -1755,7 +1918,7 @@ async function openGroupInfoModal(chat) {
 
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop || e.target.closest("[data-modal-close]")) {
-      backdrop.remove();
+      closeDrawer();
     }
   });
 
@@ -1847,13 +2010,14 @@ function handleSocketMessage(event) {
       chatRoot.querySelector("[data-chat-empty]").hidden = false;
       chatRoot.querySelector("[data-chat-empty]").style.display = "";
       chatRoot.querySelector("[data-chat-messages]").replaceChildren();
-    }
-    scheduleChatListRefresh();
-  } else if (payload.type === "user.profile.updated" && payload.user) {
-    applyLiveUserProfileUpdate(payload.user);
-  } else if (payload.type === "ai.stream.start" && activeChat?.id === payload.chat_id) {
-    const placeholder = {
-      id: `stream-${payload.stream_id}`,
+}
+      scheduleChatListRefresh();
+    } else if (payload.type === "user.role.updated") {
+      document.dispatchEvent(new CustomEvent("pulsechat:role-updated", { detail: payload }));
+    } else if (payload.type === "user.profile.updated" && payload.user) {
+      applyLiveUserProfileUpdate(payload.user);
+    } else if (payload.type === "ai.stream.start" && activeChat?.id === payload.chat_id) {const placeholder = {
+        id: `stream-${payload.stream_id}`,
       stream_id: payload.stream_id,
       chat_id: payload.chat_id,
       sender_id: null,
@@ -2093,6 +2257,7 @@ function initSidebarSearch() {
     }, 300);
   });
 }
+
 function initialize() {
   if (!window.PulseCore || !document.querySelector('[data-slot="main-workspace"]')) return;
   registerViews();
@@ -2101,6 +2266,14 @@ function initialize() {
   syncSocket();
   initSidebarSearch();
   window.PulseChat = {
+    notifyVoiceRecording(isRecording) {
+      if (!activeChat || !socket || socket.readyState !== WebSocket.OPEN) return;
+      if (activeChat.type === "ai_personal") return;
+      socket.send({
+        type: isRecording ? "chat.voice_recording" : "chat.voice_recording.stop",
+        chat_id: activeChat.id,
+      });
+    },
     getActiveChatId() {
       return activeChat?.id ?? null;
     },

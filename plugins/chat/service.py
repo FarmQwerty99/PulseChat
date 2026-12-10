@@ -389,6 +389,7 @@ class ChatService:
                     id=chat.id,
                     type=chat.type,
                     title=chat.title,
+                    description=chat.description,
                     avatar_url=chat.avatar_url,
                     owner_id=chat.owner_id,
                     peer=(
@@ -1143,3 +1144,48 @@ class ChatService:
             },
         )
         return {"ok": True, "chat_id": chat_id, "user_id": target_user_id}
+
+    async def change_group_member_role(
+        self,
+        chat_id: int,
+        target_user_id: int,
+        role: Literal["admin", "member"],
+    ) -> list[GroupMemberItem]:
+        chat = await self.get_chat(chat_id)
+        if chat.type != "group":
+            raise HTTPException(status_code=400, detail="Роли доступны только в группах.")
+        actor = await self.session.scalar(
+            select(ChatMember).where(
+                ChatMember.chat_id == chat_id,
+                ChatMember.user_id == self.user.id,
+            )
+        )
+        if actor is None or actor.role != "owner":
+            raise HTTPException(status_code=403, detail="Назначать администраторов может только владелец группы.")
+        target = await self.session.scalar(
+            select(ChatMember).where(
+                ChatMember.chat_id == chat_id,
+                ChatMember.user_id == target_user_id,
+            )
+        )
+        if target is None:
+            raise HTTPException(status_code=404, detail="Участник не найден.")
+        if target.role == "owner" or target_user_id == self.user.id:
+            raise HTTPException(status_code=400, detail="Нельзя изменить роль владельца.")
+
+        target.role = role
+        target_user = await self.session.get(User, target_user_id)
+        target_label = target_user.display_name if target_user else f"ID {target_user_id}"
+        role_label = "администратором" if role == "admin" else "участником"
+        await self._post_system_message(
+            chat_id,
+            f"{self.user.display_name} назначил(а) {target_label} {role_label}",
+        )
+        await self.session.commit()
+
+        recipients = await self.participant_ids(chat)
+        await self.kernel.ws_manager.send_to_many(
+            recipients,
+            {"type": "chat.group.updated", "chat_id": chat_id},
+        )
+        return await self.list_group_members(chat_id)

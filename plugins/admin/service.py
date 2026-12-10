@@ -435,6 +435,14 @@ class AdminService:
             },
         )
         await self.session.commit()
+        await self.kernel.ws_manager.send_to_many(
+            [target.id],
+            {
+                "type": "user.role.updated",
+                "user_id": target.id,
+                "global_role": target.global_role,
+            },
+        )
         return _user_item(target)
 
     async def audit(self, limit: int) -> list[AuditItem]:

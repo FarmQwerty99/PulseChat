@@ -27,6 +27,7 @@ from plugins.chat.schemas import (
     ChatMutationResponse,
     GroupCreate,
     GroupMemberAdd,
+    GroupMemberRoleUpdate,
     GroupMembersResponse,
     GroupUpdate,
     MessageCreate,
@@ -126,6 +127,21 @@ async def remove_group_member(
         chat_id,
         target_user_id,
     )
+@router.patch("/{chat_id}/members/{target_user_id}/role", response_model=GroupMembersResponse)
+async def change_group_member_role(
+    payload: GroupMemberRoleUpdate,
+    request: Request,
+    chat_id: int = Path(gt=0),
+    target_user_id: int = Path(gt=0),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> GroupMembersResponse:
+    members = await _service(request, session, user).change_group_member_role(
+        chat_id,
+        target_user_id,
+        payload.role,
+    )
+    return GroupMembersResponse(chat_id=chat_id, members=members)
 
 @router.get("/{chat_id}/messages", response_model=MessagePage)
 async def get_messages(
@@ -226,7 +242,7 @@ async def chat_events(
                     await kernel.cache.set(
                         f"chat:typing:{chat_id}:{user.id}",
                         True,
-                        ttl=3,
+                        ttl=4,
                     )
                     recipients = [
                         user_id
@@ -235,7 +251,16 @@ async def chat_events(
                     ]
                     await kernel.ws_manager.send_to_many(
                         recipients,
-                        {"type": "chat.typing", "chat_id": chat_id, "user_id": user.id},
+                        {
+                            "type": "chat.typing",
+                            "chat_id": chat_id,
+                            "user_id": user.id,
+                            "user": {
+                                "id": user.id,
+                                "display_name": user.display_name,
+                                "avatar_url": user.avatar_url,
+                            },
+                        },
                     )
                 elif payload.get("type") == "chat.typing.stop":
                     chat_id = int(payload["chat_id"])
@@ -260,7 +285,16 @@ async def chat_events(
                     ]
                     await kernel.ws_manager.send_to_many(
                         recipients,
-                        {"type": "chat.voice_recording", "chat_id": chat_id, "user_id": user.id},
+                        {
+                            "type": "chat.voice_recording",
+                            "chat_id": chat_id,
+                            "user_id": user.id,
+                            "user": {
+                                "id": user.id,
+                                "display_name": user.display_name,
+                                "avatar_url": user.avatar_url,
+                            },
+                        },
                     )
                 elif payload.get("type") == "chat.voice_recording.stop":
                     chat_id = int(payload["chat_id"])

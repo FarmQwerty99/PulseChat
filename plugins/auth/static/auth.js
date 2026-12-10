@@ -762,7 +762,12 @@ async function initializeAuth() {
     document.body.classList.remove("app-initializing");
   }
 }
-
+document.addEventListener("pulsechat:role-updated", (event) => {
+  const payload = event.detail;
+  if (!payload || !currentUser || Number(payload.user_id) !== Number(currentUser.id)) return;
+  currentUser.global_role = payload.global_role;
+  publishAuthState();
+});
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", initializeAuth, { once: true });
 } else {

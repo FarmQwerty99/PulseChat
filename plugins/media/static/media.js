@@ -711,6 +711,7 @@ async function startRecording() {
   recordingChunks = [];
   recordingAction = "cancel";
   recordingChatId = window.PulseChat.getActiveChatId();
+  window.PulseChat?.notifyVoiceRecording?.(true);
   mediaRecorder.addEventListener("dataavailable", (event) => {
     if (event.data.size) recordingChunks.push(event.data);
     const totalSize = recordingChunks.reduce((total, chunk) => total + chunk.size, 0);
@@ -751,14 +752,21 @@ async function startRecording() {
     finishRecordingUi();
     throw new Error("Не удалось начать запись голосового сообщения.", { cause: error });
   }
+  
+  let lastVoicePing = Date.now();
   recordingInterval = window.setInterval(() => {
     toolsRoot.querySelector("[data-media-recording-time]").textContent =
       formatTimer(Date.now() - recordingStartedAt);
+    if (Date.now() - lastVoicePing >= 2500) {
+      lastVoicePing = Date.now();
+      window.PulseChat?.notifyVoiceRecording?.(true);
+    }
   }, 250);
-}
 
+}
 function stopRecording(action) {
   if (!mediaRecorder || mediaRecorder.state !== "recording") return;
+  window.PulseChat?.notifyVoiceRecording?.(false);
   recordingAction = action === "send" ? "send" : "cancel";
   mediaRecorder.stop();
 }
