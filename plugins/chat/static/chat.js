@@ -1435,6 +1435,7 @@ async function openCreateGroupModal() {
   const listBox = backdrop.querySelector("[data-group-candidates]");
   const submitBtn = backdrop.querySelector("[data-group-submit]");
 
+  
   function syncFormState() {
     chipsBox.replaceChildren();
     for (const user of selected.values()) {
@@ -1988,12 +1989,117 @@ function waitForAuthUser(token) {
   });
 }
 
+function initSidebarSearch() {
+  const input = document.querySelector(".search-box input");
+  const sidebar = document.querySelector("aside.sidebar");
+  if (!input || !sidebar) return;
+
+  const resultsBox = document.createElement("div");
+  resultsBox.className = "sidebar-search-results";
+  resultsBox.style.cssText =
+    "display:none; flex-direction:column; gap:6px; padding:8px 12px; border-bottom:1px solid rgba(255,255,255,0.08); max-height:320px; overflow-y:auto;";
+  sidebar.insertBefore(resultsBox, input.closest(".sidebar-control-row").nextSibling);
+
+  let timer = null;
+
+  const clearSearch = () => {
+    input.value = "";
+    resultsBox.style.display = "none";
+    resultsBox.innerHTML = "";
+  };
+
+  input.addEventListener("input", () => {
+    const q = input.value.trim().replace(/^@/, "");
+    window.clearTimeout(timer);
+
+    if (!q) {
+      resultsBox.style.display = "none";
+      resultsBox.innerHTML = "";
+      return;
+    }
+
+    timer = window.setTimeout(async () => {
+      try {
+        const qLow = q.toLocaleLowerCase("ru");
+
+        const matchedGroups = (chatItems || []).filter((chat) => {
+          if (chat.type !== "group") return false;
+          const title = (chat.title || "").toLocaleLowerCase("ru");
+          const desc = (chat.description || "").toLocaleLowerCase("ru");
+          return title.includes(qLow) || desc.includes(qLow);
+        });
+
+        const rawUsers = await api(`/api/social/search?q=${encodeURIComponent(q)}`).catch(() => []);
+        const matchedUsers = rawUsers.filter((u) => {
+          const uname = (u.username || "").toLowerCase();
+          const dname = (u.display_name || "").toLowerCase();
+          return !uname.includes("gemini") && !dname.includes("gemini");
+        });
+
+        resultsBox.innerHTML = "";
+        resultsBox.style.display = "flex";
+
+        if (!matchedGroups.length && !matchedUsers.length) {
+          resultsBox.innerHTML = `<div style="opacity:0.6; font-size:13px;">Никого и ничего не найдено</div>`;
+          return;
+        }
+
+        if (matchedGroups.length) {
+          const label = document.createElement("div");
+          label.textContent = "ГРУППЫ";
+          label.style.cssText = "font-size:11px; opacity:0.5; letter-spacing:0.05em; margin-top:2px;";
+          resultsBox.appendChild(label);
+
+          matchedGroups.forEach((group) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.style.cssText =
+              "display:flex; flex-direction:column; align-items:flex-start; padding:8px 10px; border-radius:10px; border:none; background:rgba(255,255,255,0.06); color:inherit; cursor:pointer; text-align:left;";
+            const sub = group.description || `${group.member_count || ""} участн.`.trim();
+            btn.innerHTML = `<strong>${group.title || "Группа"}</strong><span style="opacity:0.65; font-size:12px;">${sub}</span>`;
+
+            btn.addEventListener("click", async () => {
+              clearSearch();
+              await openChat(group);
+            });
+            resultsBox.appendChild(btn);
+          });
+        }
+
+        if (matchedUsers.length) {
+          const label = document.createElement("div");
+          label.textContent = "ЛЮДИ";
+          label.style.cssText = "font-size:11px; opacity:0.5; letter-spacing:0.05em; margin-top:4px;";
+          resultsBox.appendChild(label);
+
+          matchedUsers.forEach((user) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.style.cssText =
+              "display:flex; flex-direction:column; align-items:flex-start; padding:8px 10px; border-radius:10px; border:none; background:rgba(255,255,255,0.06); color:inherit; cursor:pointer; text-align:left;";
+            btn.innerHTML = `<strong>${user.display_name}</strong><span style="opacity:0.65; font-size:12px;">@${user.username}</span>`;
+
+            btn.addEventListener("click", async () => {
+              clearSearch();
+              await window.PulseChat.openDirectChat(user.id);
+            });
+            resultsBox.appendChild(btn);
+          });
+        }
+      } catch (err) {
+        resultsBox.style.display = "flex";
+        resultsBox.innerHTML = `<div style="color:#ff7b7b; font-size:13px;">Ошибка поиска</div>`;
+      }
+    }, 300);
+  });
+}
 function initialize() {
   if (!window.PulseCore || !document.querySelector('[data-slot="main-workspace"]')) return;
   registerViews();
   document.addEventListener("storage", syncSocket);
   tokenPoll = window.setInterval(syncSocket, 1500);
   syncSocket();
+  initSidebarSearch();
   window.PulseChat = {
     getActiveChatId() {
       return activeChat?.id ?? null;
@@ -2028,3 +2134,4 @@ if (document.readyState === "loading") {
 } else {
   initialize();
 }
+
