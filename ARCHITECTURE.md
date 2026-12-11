@@ -229,9 +229,12 @@ The API includes:
 | `POST /api/auth/password/request-code` | Request a password-reset code |
 | `POST /api/auth/password/confirm` | Confirm the code and update the password |
 
-In local mode without SMTP, verification codes are logged and returned as
-`dev_code` for development. Production requires configured SMTP for code
-delivery. Other plugins can reuse `get_current_user` and
+Without SMTP, verification codes are logged and returned as `dev_code`.
+Currently this fallback is not restricted to local mode: setting
+`ENV=production` alone does not prevent the code from being returned. Do not
+expose a deployment without SMTP; remove this response fallback or explicitly
+gate it to isolated development. See [SECURITY-REVIEW.md](SECURITY-REVIEW.md).
+Other plugins can reuse `get_current_user` and
 `get_current_user_ws` from `plugins.auth.dependencies` to authenticate HTTP and
 WebSocket requests.
 
@@ -422,3 +425,11 @@ python -m uvicorn main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-header
 Use one application worker with the current in-process WebSocket manager and
 scheduler. Multi-worker deployment requires shared WebSocket fan-out and
 coordinated background-task execution.
+
+## Current security findings (2026-12-12)
+
+The latest review found two high-severity issues: stored HTML injection in
+chat/profile UI fields and verification codes returned by the auth API when
+SMTP is absent, including outside local mode. These are not fixed by this
+documentation update. Review [SECURITY-REVIEW.md](SECURITY-REVIEW.md) for
+evidence, impact, and remediation guidance before exposing the service publicly.
