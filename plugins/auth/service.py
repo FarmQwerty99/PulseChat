@@ -138,7 +138,7 @@ class AuthService:
         email: str | None,
         current_user: User | None,
     ) -> dict[str, Any]:
-        self._ensure_smtp_configured()
+        self._ensure_code_delivery_ready()
         normalized_email = (
             current_user.email
             if current_user is not None
@@ -287,20 +287,28 @@ class AuthService:
         await self._broadcast_profile_update(user)
         return user
 
-    def _ensure_smtp_configured(self) -> tuple[str, int, str, str | None]:
+    def _smtp_config(self) -> tuple[str, int, str, str | None] | None:
         smtp_host = (self.kernel.settings.smtp_host or "").strip()
         smtp_user = (self.kernel.settings.smtp_user or "").strip()
         if not smtp_host or not smtp_user:
-            raise HTTPException(
-                status_code=503,
-                detail="Отправка писем не настроена. Обратитесь к администратору.",
-            )
+            return None
         smtp_password = (
             self.kernel.settings.smtp_password.get_secret_value()
             if self.kernel.settings.smtp_password is not None
             else None
         )
         return smtp_host, self.kernel.settings.smtp_port, smtp_user, smtp_password
+
+    def _ensure_code_delivery_ready(self) -> tuple[str, int, str, str | None] | None:
+        smtp_config = self._smtp_config()
+        if smtp_config is not None:
+            return smtp_config
+        if self.kernel.settings.env == "local":
+            return None
+        raise HTTPException(
+            status_code=503,
+            detail="Отправка писем не настроена. Обратитесь к администратору.",
+        )
 
     async def _issue_code(
         self,
@@ -310,7 +318,7 @@ class AuthService:
         subject: str,
         rate_limit: bool = True,
     ) -> dict[str, Any]:
-        self._ensure_smtp_configured()
+        smtp_config = self._ensure_code_delivery_ready()
         rate_key = f"auth:code-request:{purpose}:{email}"
         if rate_limit and await self.kernel.cache.exists(rate_key):
             raise HTTPException(
@@ -336,15 +344,33 @@ class AuthService:
                 is_used=False,
             )
         )
-        await self._send_email_code(email, code, subject)
+        dev_code: str | None = None
+        if smtp_config is not None:
+            await self._send_email_code(email, code, subject, smtp_config=smtp_config)
+        else:
+            dev_code = code
         await self.session.commit()
         return {
             "ok": True,
             "message": "Код подтверждения отправлен на email.",
+            "dev_code": dev_code,
         }
 
-    async def _send_email_code(self, email: str, code: str, subject: str) -> None:
-        smtp_host, smtp_port, smtp_user, smtp_password = self._ensure_smtp_configured()
+    async def _send_email_code(
+        self,
+        email: str,
+        code: str,
+        subject: str,
+        *,
+        smtp_config: tuple[str, int, str, str | None] | None = None,
+    ) -> None:
+        resolved = smtp_config if smtp_config is not None else self._smtp_config()
+        if resolved is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Отправка писем не настроена. Обратитесь к администратору.",
+            )
+        smtp_host, smtp_port, smtp_user, smtp_password = resolved
 
         def send() -> None:
             message = EmailMessage()

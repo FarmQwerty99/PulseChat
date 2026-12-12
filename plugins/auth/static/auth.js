@@ -156,6 +156,7 @@ function registrationCodeMarkup() {
       <p class="auth-eyebrow">ПРОВЕРЬТЕ ПОЧТУ</p>
       <h2 class="auth-heading">Введите код</h2>
       <p class="auth-subheading">Мы отправили шестизначный код на <strong data-register-email></strong>. Код действует 10 минут.</p>
+      <div class="auth-dev-code" data-register-dev-code hidden></div>
       <form class="auth-form" data-register-confirm>
         <label class="auth-field">Код подтверждения
           <input class="auth-code-input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required placeholder="000000">
@@ -186,6 +187,7 @@ function forgotMarkup() {
       <p class="auth-eyebrow">БЕЗОПАСНОСТЬ АККАУНТА</p>
       <h2 class="auth-heading">Новый пароль</h2>
       <p class="auth-subheading">Введите код из письма и задайте новый пароль.</p>
+      <div class="auth-dev-code" data-forgot-dev-code hidden></div>
       <form class="auth-form" data-forgot-confirm-form>
         <label class="auth-field">Email
           <input name="email" type="email" autocomplete="email" readonly required>
@@ -394,11 +396,25 @@ function showRegistrationStart() {
   return showAuthView("register");
 }
 
-function showRegistrationCode() {
+function applyDevCode(banner, input, devCode) {
+  if (banner) {
+    banner.hidden = !devCode;
+    banner.textContent = devCode ? `Код подтверждения: ${devCode}` : "";
+  }
+  if (input) {
+    input.value = devCode || "";
+  }
+}
+
+function showRegistrationCode(result = {}) {
   if (!registrationDraft) return showRegistrationStart();
   const dialog = showAuthView("register-code");
   dialog.querySelector("[data-register-email]").textContent = registrationDraft.email;
-  dialog.querySelector("[data-register-confirm] [name=code]").value = "";
+  applyDevCode(
+    dialog.querySelector("[data-register-dev-code]"),
+    dialog.querySelector("[data-register-confirm] [name=code]"),
+    result.dev_code,
+  );
 }
 
 function showForgotRequest() {
@@ -406,11 +422,15 @@ function showForgotRequest() {
   dialog.querySelector("[data-forgot-request-form] [name=email]").value = "";
 }
 
-function showForgotConfirm(email) {
+function showForgotConfirm(email, result = {}) {
   const dialog = showAuthView("forgot-confirm");
   const form = dialog.querySelector("[data-forgot-confirm-form]");
   form.elements.email.value = email;
-  form.elements.code.value = "";
+  applyDevCode(
+    dialog.querySelector("[data-forgot-dev-code]"),
+    form.elements.code,
+    result.dev_code,
+  );
 }
 
 function acceptSession(response, rememberMe) {
@@ -491,6 +511,7 @@ function securityMarkup() {
       <p class="auth-eyebrow">ЗАЩИТА АККАУНТА</p>
       <h3>Смена пароля</h3>
       <p>Мы отправим одноразовый код на ваш подтверждённый email.</p>
+      <div class="auth-dev-code" data-security-dev-code hidden></div>
       <form class="auth-form" data-security-form>
         <label class="auth-field">Код из письма
           <div class="auth-code-row"><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" placeholder="000000" required><button type="button" class="auth-secondary-button" data-request-password-code data-network-mutation>Получить код</button></div>
@@ -592,7 +613,11 @@ function bindSecurityForm(dialog) {
         method: "POST",
         body: {},
       });
-      form.elements.code.value = "";
+      applyDevCode(
+        dialog.querySelector("[data-security-dev-code]"),
+        form.elements.code,
+        result.dev_code,
+      );
       window.PulseCore.showToast({ message: result.message, type: "info" });
     } catch (error) {
       setFormError(form, error);

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import unittest
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -17,7 +18,6 @@ from core.database import get_db
 from models import Base, EmailVerification, User
 from plugins.auth.router import router as auth_router
 from plugins.auth.schemas import CodeRequestResponse
-from plugins.auth.service import AuthService
 
 
 class _FakeEventBus:
@@ -41,6 +41,23 @@ def _make_settings(
         smtp_user=smtp_user,
         smtp_password=SecretStr(smtp_password) if smtp_password is not None else None,
     )
+
+
+@contextmanager
+def _capture_auth_logs():
+    auth_logger = logging.getLogger("plugins.auth.service")
+    records: list[str] = []
+
+    class _CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    handler = _CaptureHandler()
+    auth_logger.addHandler(handler)
+    try:
+        yield records
+    finally:
+        auth_logger.removeHandler(handler)
 
 
 class AuthSecurityTests(unittest.IsolatedAsyncioTestCase):
@@ -84,30 +101,67 @@ class AuthSecurityTests(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         await self.engine.dispose()
 
-    def test_code_request_schema_excludes_dev_code(self) -> None:
-        self.assertNotIn("dev_code", CodeRequestResponse.model_fields)
+    def test_code_request_schema_allows_optional_dev_code_and_excludes_none(self) -> None:
+        self.assertIn("dev_code", CodeRequestResponse.model_fields)
+        self.assertEqual(
+            CodeRequestResponse(message="ok").model_dump(exclude_none=True),
+            {"ok": True, "message": "ok"},
+        )
+        self.assertEqual(
+            CodeRequestResponse(message="ok", dev_code="123456").model_dump(exclude_none=True),
+            {"ok": True, "message": "ok", "dev_code": "123456"},
+        )
 
-    async def test_register_request_code_fails_closed_without_smtp(self) -> None:
-        for env in ("local", "production"):
-            self.kernel.settings = _make_settings(env=env, smtp_host=None, smtp_user=None)
+    async def test_register_request_code_production_fails_closed_without_smtp(self) -> None:
+        self.kernel.settings = _make_settings(env="production", smtp_host=None, smtp_user=None)
+        with _capture_auth_logs() as log_records:
             response = await self.client.post(
                 "/api/auth/register/request-code",
                 json={
-                    "email": f"user_{env}@example.com",
-                    "username": f"user_{env}",
-                    "display_name": "Test User",
+                    "email": "user_prod@example.com",
+                    "username": "user_prod",
+                    "display_name": "Prod User",
                     "password": "StrongPassword123",
                 },
             )
-            self.assertEqual(response.status_code, 503)
-            body = response.json()
-            self.assertNotIn("dev_code", body)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("dev_code", response.json())
+        self.assertEqual(log_records, [])
 
         async with self.session_factory() as session:
             rows = (await session.scalars(select(EmailVerification))).all()
             self.assertEqual(rows, [])
 
-    async def test_password_reset_fails_closed_without_smtp_and_prevents_enumeration(self) -> None:
+    async def test_register_request_code_local_returns_dev_code_without_smtp(self) -> None:
+        self.kernel.settings = _make_settings(env="local", smtp_host=None, smtp_user=None)
+        with _capture_auth_logs() as log_records:
+            response = await self.client.post(
+                "/api/auth/register/request-code",
+                json={
+                    "email": "user_local@example.com",
+                    "username": "user_local",
+                    "display_name": "Local User",
+                    "password": "StrongPassword123",
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body["ok"])
+        self.assertRegex(body["dev_code"], r"^[0-9]{6}$")
+
+        async with self.session_factory() as session:
+            verification = await session.scalar(
+                select(EmailVerification).where(
+                    EmailVerification.email == "user_local@example.com"
+                )
+            )
+            self.assertIsNotNone(verification)
+            assert verification is not None
+            self.assertEqual(verification.code, body["dev_code"])
+            for line in log_records:
+                self.assertNotIn(verification.code, line)
+
+    async def test_password_reset_production_fails_closed_without_smtp_and_prevents_enumeration(self) -> None:
         async with self.session_factory() as session:
             session.add(
                 User(
@@ -120,8 +174,8 @@ class AuthSecurityTests(unittest.IsolatedAsyncioTestCase):
             )
             await session.commit()
 
-        for env in ("local", "production"):
-            self.kernel.settings = _make_settings(env=env, smtp_host=None, smtp_user=None)
+        self.kernel.settings = _make_settings(env="production", smtp_host=None, smtp_user=None)
+        with _capture_auth_logs() as log_records:
             existing_resp = await self.client.post(
                 "/api/auth/password/request-code",
                 json={"email": "alice@example.com"},
@@ -130,85 +184,112 @@ class AuthSecurityTests(unittest.IsolatedAsyncioTestCase):
                 "/api/auth/password/request-code",
                 json={"email": "nobody@example.com"},
             )
-            self.assertEqual(existing_resp.status_code, 503)
-            self.assertEqual(unknown_resp.status_code, 503)
-            self.assertEqual(existing_resp.json(), unknown_resp.json())
-            self.assertNotIn("dev_code", existing_resp.json())
+        self.assertEqual(existing_resp.status_code, 503)
+        self.assertEqual(unknown_resp.status_code, 503)
+        self.assertEqual(existing_resp.json(), unknown_resp.json())
+        self.assertNotIn("dev_code", existing_resp.json())
+        self.assertEqual(log_records, [])
+
+        async with self.session_factory() as session:
+            rows = (await session.scalars(select(EmailVerification))).all()
+            self.assertEqual(rows, [])
+
+    async def test_password_reset_local_returns_dev_code_without_smtp(self) -> None:
+        async with self.session_factory() as session:
+            session.add(
+                User(
+                    public_id="100002",
+                    username="charlie",
+                    display_name="Charlie",
+                    email="charlie@example.com",
+                    password_hash="hashed",
+                )
+            )
+            await session.commit()
+
+        self.kernel.settings = _make_settings(env="local", smtp_host=None, smtp_user=None)
+        with _capture_auth_logs() as log_records:
+            existing_resp = await self.client.post(
+                "/api/auth/password/request-code",
+                json={"email": "charlie@example.com"},
+            )
+            unknown_resp = await self.client.post(
+                "/api/auth/password/request-code",
+                json={"email": "nobody@example.com"},
+            )
+        self.assertEqual(existing_resp.status_code, 200)
+        self.assertRegex(existing_resp.json()["dev_code"], r"^[0-9]{6}$")
+        self.assertEqual(unknown_resp.status_code, 200)
+        self.assertNotIn("dev_code", unknown_resp.json())
+        for line in log_records:
+            self.assertNotIn(existing_resp.json()["dev_code"], line)
 
     async def test_smtp_delivery_never_returns_or_logs_verification_code(self) -> None:
-        self.kernel.settings = _make_settings(
-            env="production",
-            smtp_host="smtp.example.com",
-            smtp_port=587,
-            smtp_user="noreply@example.com",
-            smtp_password="smtp-secret-password",
-        )
-        sent_messages: list[object] = []
+        for env in ("local", "production"):
+            self.kernel.settings = _make_settings(
+                env=env,
+                smtp_host="smtp.example.com",
+                smtp_port=587,
+                smtp_user="noreply@example.com",
+                smtp_password="smtp-secret-password",
+            )
+            sent_messages: list[object] = []
 
-        class _FakeSMTP:
-            def __init__(self, host: str, port: int, timeout: int = 10) -> None:
-                self.host = host
-                self.port = port
-                self.timeout = timeout
-                self.started_tls = False
-                self.logged_in: tuple[str, str] | None = None
+            class _FakeSMTP:
+                def __init__(self, host: str, port: int, timeout: int = 10) -> None:
+                    self.host = host
+                    self.port = port
+                    self.timeout = timeout
+                    self.started_tls = False
+                    self.logged_in: tuple[str, str] | None = None
 
-            def __enter__(self) -> "_FakeSMTP":
-                return self
+                def __enter__(self) -> "_FakeSMTP":
+                    return self
 
-            def __exit__(self, *_exc: object) -> None:
-                return None
+                def __exit__(self, *_exc: object) -> None:
+                    return None
 
-            def starttls(self, context: object = None) -> None:
-                self.started_tls = True
+                def starttls(self, context: object = None) -> None:
+                    self.started_tls = True
 
-            def login(self, user: str, password: str) -> None:
-                self.logged_in = (user, password)
+                def login(self, user: str, password: str) -> None:
+                    self.logged_in = (user, password)
 
-            def send_message(self, message: object) -> None:
-                sent_messages.append((self, message))
+                def send_message(self, message: object) -> None:
+                    sent_messages.append((self, message))
 
-        auth_logger = logging.getLogger("plugins.auth.service")
-        records: list[str] = []
-
-        class _CaptureHandler(logging.Handler):
-            def emit(self, record: logging.LogRecord) -> None:
-                records.append(record.getMessage())
-
-        handler = _CaptureHandler()
-        auth_logger.addHandler(handler)
-        try:
-            with patch("plugins.auth.service.smtplib.SMTP", _FakeSMTP):
+            email = f"bob_{env}@example.com"
+            with _capture_auth_logs() as log_records, patch(
+                "plugins.auth.service.smtplib.SMTP", _FakeSMTP
+            ):
                 response = await self.client.post(
                     "/api/auth/register/request-code",
                     json={
-                        "email": "bob@example.com",
-                        "username": "bob_user",
+                        "email": email,
+                        "username": f"bob_{env}",
                         "display_name": "Bob",
                         "password": "StrongPassword123",
                     },
                 )
-        finally:
-            auth_logger.removeHandler(handler)
 
-        self.assertEqual(response.status_code, 200)
-        body = response.json()
-        self.assertTrue(body["ok"])
-        self.assertNotIn("dev_code", body)
-        self.assertEqual(len(sent_messages), 1)
-        smtp_client, email_msg = sent_messages[0]
-        self.assertTrue(smtp_client.started_tls)
-        self.assertEqual(smtp_client.logged_in, ("noreply@example.com", "smtp-secret-password"))
+            self.assertEqual(response.status_code, 200)
+            body = response.json()
+            self.assertTrue(body["ok"])
+            self.assertNotIn("dev_code", body)
+            self.assertEqual(len(sent_messages), 1)
+            smtp_client, email_msg = sent_messages[0]
+            self.assertTrue(smtp_client.started_tls)
+            self.assertEqual(smtp_client.logged_in, ("noreply@example.com", "smtp-secret-password"))
 
-        async with self.session_factory() as session:
-            verification = await session.scalar(
-                select(EmailVerification).where(EmailVerification.email == "bob@example.com")
-            )
-            self.assertIsNotNone(verification)
-            assert verification is not None
-            self.assertIn(verification.code, email_msg.get_content())
-            for log_line in records:
-                self.assertNotIn(verification.code, log_line)
+            async with self.session_factory() as session:
+                verification = await session.scalar(
+                    select(EmailVerification).where(EmailVerification.email == email)
+                )
+                self.assertIsNotNone(verification)
+                assert verification is not None
+                self.assertIn(verification.code, email_msg.get_content())
+                for log_line in log_records:
+                    self.assertNotIn(verification.code, log_line)
 
 
 if __name__ == "__main__":

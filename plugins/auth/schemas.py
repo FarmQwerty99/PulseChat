@@ -52,6 +52,7 @@ class RegisterConfirm(RegisterFields):
 class CodeRequestResponse(BaseModel):
     ok: bool = True
     message: str
+    dev_code: str | None = None
 
 
 class LoginRequest(BaseModel):
