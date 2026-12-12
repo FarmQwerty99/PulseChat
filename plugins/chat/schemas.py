@@ -2,8 +2,30 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def validate_group_avatar_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError("avatar_url должен быть корректным относительным путём /media/... или https:// URL.")
+    if cleaned.startswith("/media/"):
+        parsed = urlsplit(cleaned)
+        if parsed.scheme or parsed.netloc or len(cleaned) <= len("/media/"):
+            raise ValueError("Некорректный относительный путь avatar_url.")
+        if ".." in parsed.path.split("/"):
+            raise ValueError("Некорректный путь avatar_url.")
+        return cleaned
+    if cleaned.startswith("https://"):
+        parsed = urlsplit(cleaned)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("Некорректный https:// URL для avatar_url.")
+        return cleaned
+    raise ValueError("avatar_url должен начинаться с /media/ или https://.")
 
 
 class UserSummary(BaseModel):
@@ -95,6 +117,12 @@ class GroupUpdate(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=300)
+    avatar_url: str | None = Field(default=None, max_length=2_048)
+
+    @field_validator("avatar_url")
+    @classmethod
+    def validate_avatar_url(cls, value: str | None) -> str | None:
+        return validate_group_avatar_url(value)
 class GroupMemberAdd(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

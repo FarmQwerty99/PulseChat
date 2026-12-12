@@ -21,6 +21,7 @@ from plugins.chat.schemas import (
     MessageResponse,
     ReplySummary,
     UserSummary,
+    validate_group_avatar_url,
 )
 
 
@@ -670,6 +671,7 @@ class ChatService:
         scope: Literal["me", "all"],
     ) -> dict[str, Any]:
         message = await self._owned_message(message_id)
+        chat = await self.get_chat(message.chat_id)
         if scope == "me":
             deleted_for = list(message.deleted_for_users or [])
             changed = self.user.id not in deleted_for
@@ -689,16 +691,12 @@ class ChatService:
                     },
                 )
             return {"ok": True, "scope": "me", "message_id": message.id}
-        if message.sender_id != self.user.id:
-            raise HTTPException(
-                status_code=403,
-                detail="Удалить у всех можно только собственное сообщение.",
-            )
+
+        await self._ensure_can_delete_for_all(chat, message)
         message.is_deleted_for_all = True
         message.content = None
         message.media_url = None
         await self.session.commit()
-        chat = await self.get_chat(message.chat_id)
         recipients = await self.participant_ids(chat)
         await self._invalidate_chat_data(chat.id, recipients)
         await self.kernel.ws_manager.send_to_many(
@@ -816,6 +814,52 @@ class ChatService:
             is_deleted_for_all=message.is_deleted_for_all,
             created_at=message.created_at,
         )
+    async def _get_group_member(self, chat_id: int, user_id: int) -> ChatMember | None:
+        return await self.session.scalar(
+            select(ChatMember).where(
+                ChatMember.chat_id == chat_id,
+                ChatMember.user_id == user_id,
+            )
+        )
+
+    async def _ensure_can_delete_for_all(self, chat: Chat, message: Message) -> None:
+        if chat.type != "group":
+            if message.sender_id != self.user.id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Удалить у всех можно только собственное сообщение.",
+                )
+            return
+
+        actor = await self._get_group_member(chat.id, self.user.id)
+        if actor is None:
+            raise HTTPException(status_code=403, detail="Недостаточно прав для удаления сообщения.")
+        if actor.role == "owner":
+            return
+        if actor.role == "admin":
+            if message.sender_id == self.user.id:
+                return
+            sender_member = (
+                await self._get_group_member(chat.id, message.sender_id)
+                if message.sender_id is not None
+                else None
+            )
+            is_owner_message = message.sender_id is not None and (
+                message.sender_id == chat.owner_id
+                or (sender_member is not None and sender_member.role == "owner")
+            )
+            if is_owner_message:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Администратор не может удалять сообщения владельца группы.",
+                )
+            return
+        if message.sender_id != self.user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Удалить у всех можно только собственное сообщение.",
+            )
+
     async def _owned_message(self, message_id: int) -> Message:
         message = await self.session.get(Message, message_id)
         if message is None:
@@ -972,16 +1016,12 @@ class ChatService:
         chat_id: int,
         title: str | None = None,
         description: str | None = None,
+        avatar_url: str | None = None,
     ) -> ChatListItem:
         chat = await self.get_chat(chat_id)
         if chat.type != "group":
             raise HTTPException(status_code=400, detail="Изменять можно только группы.")
-        actor = await self.session.scalar(
-            select(ChatMember).where(
-                ChatMember.chat_id == chat_id,
-                ChatMember.user_id == self.user.id,
-            )
-        )
+        actor = await self._get_group_member(chat_id, self.user.id)
         if actor is None or actor.role not in ("owner", "admin"):
             raise HTTPException(status_code=403, detail="Недостаточно прав для изменения группы.")
         if title is not None:
@@ -991,6 +1031,11 @@ class ChatService:
             chat.title = clean_title
         if description is not None:
             chat.description = description.strip() or None
+        if avatar_url is not None:
+            try:
+                chat.avatar_url = validate_group_avatar_url(avatar_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         await self.session.commit()
         await self.session.refresh(chat)
 
@@ -1084,26 +1129,17 @@ class ChatService:
         chat = await self.get_chat(chat_id)
         if chat.type != "group":
             raise HTTPException(status_code=400, detail="Операция доступна только для групп.")
-        actor = await self.session.scalar(
-            select(ChatMember).where(
-                ChatMember.chat_id == chat_id,
-                ChatMember.user_id == self.user.id,
-            )
-        )
-        target = await self.session.scalar(
-            select(ChatMember).where(
-                ChatMember.chat_id == chat_id,
-                ChatMember.user_id == target_user_id,
-            )
-        )
+        actor = await self._get_group_member(chat_id, self.user.id)
+        target = await self._get_group_member(chat_id, target_user_id)
         if actor is None or target is None:
             raise HTTPException(status_code=404, detail="Участник не найден.")
 
         is_self_leave = target_user_id == self.user.id
-        if not is_self_leave and actor.role not in ("owner", "admin"):
-            raise HTTPException(status_code=403, detail="Недостаточно прав для исключения участника.")
-        if target.role == "owner" and not is_self_leave:
-            raise HTTPException(status_code=403, detail="Нельзя исключить владельца группы.")
+        if not is_self_leave:
+            if actor.role not in ("owner", "admin"):
+                raise HTTPException(status_code=403, detail="Недостаточно прав для исключения участника.")
+            if target.role == "owner":
+                raise HTTPException(status_code=403, detail="Нельзя исключить владельца группы.")
 
         target_user = await self.session.get(User, target_user_id)
         recipients = await self.participant_ids(chat)
@@ -1154,24 +1190,16 @@ class ChatService:
         chat = await self.get_chat(chat_id)
         if chat.type != "group":
             raise HTTPException(status_code=400, detail="Роли доступны только в группах.")
-        actor = await self.session.scalar(
-            select(ChatMember).where(
-                ChatMember.chat_id == chat_id,
-                ChatMember.user_id == self.user.id,
-            )
-        )
-        if actor is None or actor.role != "owner":
-            raise HTTPException(status_code=403, detail="Назначать администраторов может только владелец группы.")
-        target = await self.session.scalar(
-            select(ChatMember).where(
-                ChatMember.chat_id == chat_id,
-                ChatMember.user_id == target_user_id,
-            )
-        )
+        actor = await self._get_group_member(chat_id, self.user.id)
+        if actor is None or actor.role not in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Недостаточно прав для изменения ролей.")
+        target = await self._get_group_member(chat_id, target_user_id)
         if target is None:
             raise HTTPException(status_code=404, detail="Участник не найден.")
-        if target.role == "owner" or target_user_id == self.user.id:
-            raise HTTPException(status_code=400, detail="Нельзя изменить роль владельца.")
+        if target.role == "owner":
+            raise HTTPException(status_code=403, detail="Нельзя изменить роль владельца группы.")
+        if target_user_id == self.user.id:
+            raise HTTPException(status_code=403, detail="Нельзя изменить собственную роль.")
 
         target.role = role
         target_user = await self.session.get(User, target_user_id)

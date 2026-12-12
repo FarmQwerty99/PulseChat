@@ -72,6 +72,7 @@ async def create_group_chat(
     chat = await _service(request, session, user).create_group(
         payload.title,
         payload.member_ids,
+        description=payload.description,
     )
     return ChatMutationResponse(chat=chat)
 
@@ -87,6 +88,7 @@ async def update_group_chat(
         chat_id,
         title=payload.title,
         description=payload.description,
+        avatar_url=payload.avatar_url,
     )
     return ChatMutationResponse(chat=chat)
 @router.get("/{chat_id}/members", response_model=GroupMembersResponse)
