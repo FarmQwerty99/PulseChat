@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Literal
 
 from fastapi import BackgroundTasks, HTTPException
@@ -75,7 +75,10 @@ async def _finish_message_delivery(
             recipients = list(
                 (
                     await session.scalars(
-                        select(ChatMember.user_id).where(ChatMember.chat_id == chat_id)
+                        select(ChatMember.user_id).where(
+                            ChatMember.chat_id == chat_id,
+                            ChatMember.is_active.is_(True),
+                        )
                     )
                 ).all()
             )
@@ -219,15 +222,16 @@ class ChatService:
         chat_id: int,
         *,
         include_peer: bool = False,
+        require_active: bool = True,
     ) -> tuple[Chat, int | None]:
         membership = aliased(ChatMember)
         member_count = (
             select(func.count(ChatMember.id))
-            .where(ChatMember.chat_id == Chat.id)
+            .where(ChatMember.chat_id == Chat.id, ChatMember.is_active.is_(True))
             .correlate(Chat)
             .scalar_subquery()
         )
-        statement = select(Chat, membership.id, member_count).outerjoin(
+        statement = select(Chat, membership, member_count).outerjoin(
             membership,
             and_(
                 membership.chat_id == Chat.id,
@@ -250,21 +254,24 @@ class ChatService:
         row = (await self.session.execute(statement)).one_or_none()
         if row is None:
             raise HTTPException(status_code=404, detail="Чат не найден.")
-        chat, member_id, member_total = row[0], row[1], row[2]
+        chat, member, member_total = row[0], row[1], row[2]
         if chat.type == "ai_personal":
             if (
                 chat.owner_id != self.user.id
-                or member_id is None
+                or member is None
+                or not member.is_active
                 or member_total != 1
             ):
                 raise HTTPException(status_code=404, detail="Чат не найден.")
-        elif member_id is None:
+        elif member is None:
             raise HTTPException(status_code=403, detail="Нет доступа к этому чату.")
+        elif require_active and not member.is_active:
+            raise HTTPException(status_code=403, detail="Вы больше не являетесь участником этого чата.")
         peer_id = row[3] if include_peer else None
         return chat, peer_id
 
-    async def get_chat(self, chat_id: int) -> Chat:
-        chat, _ = await self._authorized_chat_context(chat_id)
+    async def get_chat(self, chat_id: int, *, require_active: bool = True) -> Chat:
+        chat, _ = await self._authorized_chat_context(chat_id, require_active=require_active)
         return chat
 
     async def list_chats(self) -> list[ChatListItem]:
@@ -283,7 +290,7 @@ class ChatService:
         peer_membership = aliased(ChatMember)
         rows = (
             await self.session.execute(
-                select(Chat, User)
+                select(Chat, User, ChatMember)
                 .join(ChatMember, ChatMember.chat_id == Chat.id)
                 .outerjoin(
                     peer_membership,
@@ -297,10 +304,11 @@ class ChatService:
                 .where(ChatMember.user_id == self.user.id)
             )
         ).all()
-        chats_by_id = {chat.id: chat for chat, _ in rows}
+        chats_by_id = {chat.id: chat for chat, _, _ in rows}
+        memberships_by_chat = {chat.id: membership for chat, _, membership in rows}
         users_by_id = {
             chat.id: peer
-            for chat, peer in rows
+            for chat, peer, _ in rows
             if chat.type == "direct" and peer is not None
         }
         chats = list(chats_by_id.values())
@@ -315,6 +323,7 @@ class ChatService:
         chat_ids = [chat.id for chat in chats]
         if not chat_ids:
             return await self._cache_chat_list([])
+        user_membership = aliased(ChatMember)
         ranked_messages = (
             select(
                 Message,
@@ -325,10 +334,22 @@ class ChatService:
                 )
                 .label("message_rank"),
             )
+            .join(
+                user_membership,
+                and_(
+                    user_membership.chat_id == Message.chat_id,
+                    user_membership.user_id == self.user.id,
+                ),
+            )
             .where(
                 Message.chat_id.in_(chat_ids),
                 Message.is_deleted_for_all.is_(False),
                 self._not_deleted_for_user(),
+                or_(
+                    user_membership.is_active.is_(True),
+                    user_membership.left_at.is_(None),
+                    Message.created_at <= user_membership.left_at,
+                ),
             )
             .subquery()
         )
@@ -365,7 +386,10 @@ class ChatService:
             count_rows = (
                 await self.session.execute(
                     select(ChatMember.chat_id, func.count(ChatMember.id))
-                    .where(ChatMember.chat_id.in_(group_ids))
+                    .where(
+                        ChatMember.chat_id.in_(group_ids),
+                        ChatMember.is_active.is_(True),
+                    )
                     .group_by(ChatMember.chat_id)
                 )
             ).all()
@@ -385,6 +409,7 @@ class ChatService:
                 # ИИ-бот всегда онлайн
                 online = True
                 online_status_str = "в сети"
+            membership = memberships_by_chat.get(chat.id)
             items.append(
                 ChatListItem(
                     id=chat.id,
@@ -393,6 +418,7 @@ class ChatService:
                     description=chat.description,
                     avatar_url=chat.avatar_url,
                     owner_id=chat.owner_id,
+                    is_member=bool(membership.is_active) if membership is not None else False,
                     peer=(
                         UserSummary(
                             id=peer.id,
@@ -499,7 +525,8 @@ class ChatService:
         before_id: int | None,
         limit: int,
     ) -> MessagePage:
-        await self.get_chat(chat_id)
+        await self.get_chat(chat_id, require_active=False)
+        membership = await self._get_group_member(chat_id, self.user.id, active_only=False)
         cache_key = self._message_page_cache_key(chat_id, self.user.id)
         cache_first_page = before_id is None and limit == MESSAGE_PAGE_CACHE_LIMIT
         if cache_first_page:
@@ -512,6 +539,8 @@ class ChatService:
 
         statement = select(Message).where(Message.chat_id == chat_id)
         statement = statement.where(self._not_deleted_for_user())
+        if membership is not None and not membership.is_active and membership.left_at is not None:
+            statement = statement.where(Message.created_at <= membership.left_at)
         if before_id is not None:
             statement = statement.where(Message.id < before_id)
         selected = list(
@@ -670,9 +699,18 @@ class ChatService:
         message_id: int,
         scope: Literal["me", "all"],
     ) -> dict[str, Any]:
-        message = await self._owned_message(message_id)
-        chat = await self.get_chat(message.chat_id)
+        message = await self._owned_message(message_id, require_active=(scope != "me"))
+        chat = await self.get_chat(message.chat_id, require_active=(scope != "me"))
         if scope == "me":
+            if message.chat_id:
+                membership = await self._get_group_member(message.chat_id, self.user.id, active_only=False)
+                if (
+                    membership is not None
+                    and not membership.is_active
+                    and membership.left_at is not None
+                    and _utc_datetime(message.created_at) > _utc_datetime(membership.left_at)
+                ):
+                    raise HTTPException(status_code=403, detail="Нет доступа к этому сообщению.")
             deleted_for = list(message.deleted_for_users or [])
             changed = self.user.id not in deleted_for
             if changed:
@@ -814,13 +852,20 @@ class ChatService:
             is_deleted_for_all=message.is_deleted_for_all,
             created_at=message.created_at,
         )
-    async def _get_group_member(self, chat_id: int, user_id: int) -> ChatMember | None:
-        return await self.session.scalar(
-            select(ChatMember).where(
-                ChatMember.chat_id == chat_id,
-                ChatMember.user_id == user_id,
-            )
+    async def _get_group_member(
+        self,
+        chat_id: int,
+        user_id: int,
+        *,
+        active_only: bool = True,
+    ) -> ChatMember | None:
+        statement = select(ChatMember).where(
+            ChatMember.chat_id == chat_id,
+            ChatMember.user_id == user_id,
         )
+        if active_only:
+            statement = statement.where(ChatMember.is_active.is_(True))
+        return await self.session.scalar(statement)
 
     async def _ensure_can_delete_for_all(self, chat: Chat, message: Message) -> None:
         if chat.type != "group":
@@ -831,7 +876,7 @@ class ChatService:
                 )
             return
 
-        actor = await self._get_group_member(chat.id, self.user.id)
+        actor = await self._get_group_member(chat.id, self.user.id, active_only=True)
         if actor is None:
             raise HTTPException(status_code=403, detail="Недостаточно прав для удаления сообщения.")
         if actor.role == "owner":
@@ -840,7 +885,7 @@ class ChatService:
             if message.sender_id == self.user.id:
                 return
             sender_member = (
-                await self._get_group_member(chat.id, message.sender_id)
+                await self._get_group_member(chat.id, message.sender_id, active_only=True)
                 if message.sender_id is not None
                 else None
             )
@@ -860,11 +905,16 @@ class ChatService:
                 detail="Удалить у всех можно только собственное сообщение.",
             )
 
-    async def _owned_message(self, message_id: int) -> Message:
+    async def _owned_message(
+        self,
+        message_id: int,
+        *,
+        require_active: bool = True,
+    ) -> Message:
         message = await self.session.get(Message, message_id)
         if message is None:
             raise HTTPException(status_code=404, detail="Сообщение не найдено.")
-        await self.get_chat(message.chat_id)
+        await self.get_chat(message.chat_id, require_active=require_active)
         return message
 
     async def participant_ids(self, chat: Chat) -> list[int]:
@@ -872,7 +922,10 @@ class ChatService:
             member_ids = list(
                 (
                     await self.session.scalars(
-                        select(ChatMember.user_id).where(ChatMember.chat_id == chat.id)
+                        select(ChatMember.user_id).where(
+                            ChatMember.chat_id == chat.id,
+                            ChatMember.is_active.is_(True),
+                        )
                     )
                 ).all()
             )
@@ -882,17 +935,31 @@ class ChatService:
         return list(
             (
                 await self.session.scalars(
-                    select(ChatMember.user_id).where(ChatMember.chat_id == chat.id)
+                    select(ChatMember.user_id).where(
+                        ChatMember.chat_id == chat.id,
+                        ChatMember.is_active.is_(True),
+                    )
                 )
             ).all()
         )
-    async def _post_system_message(self, chat_id: int, text_content: str) -> None:
+    async def _post_system_message(
+        self,
+        chat_id: int,
+        text_content: str,
+        *,
+        created_at: datetime | None = None,
+    ) -> None:
         sys_msg = Message(
             chat_id=chat_id,
             sender_id=self.user.id,
             sender_type="system",
             content=text_content,
             msg_type="text",
+            **(
+                {"created_at": created_at}
+                if created_at is not None
+                else {}
+            ),
         )
         self.session.add(sys_msg)
         await self.session.flush()
@@ -900,7 +967,10 @@ class ChatService:
         recipients = list(
             (
                 await self.session.scalars(
-                    select(ChatMember.user_id).where(ChatMember.chat_id == chat_id)
+                    select(ChatMember.user_id).where(
+                        ChatMember.chat_id == chat_id,
+                        ChatMember.is_active.is_(True),
+                    )
                 )
             ).all()
         )
@@ -1065,7 +1135,10 @@ class ChatService:
             await self.session.execute(
                 select(ChatMember, User)
                 .join(User, User.id == ChatMember.user_id)
-                .where(ChatMember.chat_id == chat_id)
+                .where(
+                    ChatMember.chat_id == chat_id,
+                    ChatMember.is_active.is_(True),
+                )
                 .order_by(ChatMember.joined_at.asc())
             )
         ).all()
@@ -1091,34 +1164,52 @@ class ChatService:
         chat = await self.get_chat(chat_id)
         if chat.type != "group":
             raise HTTPException(status_code=400, detail="Добавлять участников можно только в группы.")
-        actor = await self.session.scalar(
-            select(ChatMember).where(
-                ChatMember.chat_id == chat_id,
-                ChatMember.user_id == self.user.id,
-            )
-        )
+        actor = await self._get_group_member(chat_id, self.user.id, active_only=True)
         if actor is None or actor.role not in ("owner", "admin"):
             raise HTTPException(status_code=403, detail="Только владелец или админ может добавлять участников.")
 
         invitees = await self._validate_group_invitees(user_ids)
-        existing_ids = set(await self.participant_ids(chat))
-        new_users = [user for user in invitees if user.id not in existing_ids]
-        if not new_users:
+        existing_members = {
+            member.user_id: member
+            for member in (
+                await self.session.scalars(
+                    select(ChatMember).where(
+                        ChatMember.chat_id == chat_id,
+                        ChatMember.user_id.in_([u.id for u in invitees]),
+                    )
+                )
+            ).all()
+        }
+        added_users: list[User] = []
+        for user in invitees:
+            existing = existing_members.get(user.id)
+            if existing is not None:
+                if existing.is_active:
+                    continue
+                existing.is_active = True
+                existing.role = "member"
+                existing.left_at = None
+                existing.joined_at = datetime.now(timezone.utc)
+                added_users.append(user)
+            else:
+                self.session.add(
+                    ChatMember(chat_id=chat_id, user_id=user.id, role="member", is_active=True)
+                )
+                added_users.append(user)
+
+        if not added_users:
             return await self.list_group_members(chat_id)
 
-        self.session.add_all(
-            [ChatMember(chat_id=chat_id, user_id=user.id, role="member") for user in new_users]
-        )
         await self.session.flush()
-        added_names = ", ".join(u.display_name for u in new_users)
+        added_names = ", ".join(u.display_name for u in added_users)
         await self._post_system_message(
             chat_id,
             f"{self.user.display_name} добавил(а) {added_names}",
         )
         await self.session.commit()
 
-        all_recipients = list(existing_ids | {u.id for u in new_users})
-        await self._invalidate_chat_lists(all_recipients)
+        all_recipients = await self.participant_ids(chat)
+        await self._invalidate_chat_data(chat_id, all_recipients)
         await self.kernel.ws_manager.send_to_many(
             all_recipients,
             {"type": "chat.group.updated", "chat_id": chat_id},
@@ -1129,9 +1220,11 @@ class ChatService:
         chat = await self.get_chat(chat_id)
         if chat.type != "group":
             raise HTTPException(status_code=400, detail="Операция доступна только для групп.")
-        actor = await self._get_group_member(chat_id, self.user.id)
-        target = await self._get_group_member(chat_id, target_user_id)
-        if actor is None or target is None:
+        actor = await self._get_group_member(chat_id, self.user.id, active_only=True)
+        target = await self._get_group_member(chat_id, target_user_id, active_only=True)
+        if actor is None:
+            raise HTTPException(status_code=403, detail="Вы больше не являетесь участником этого чата.")
+        if target is None:
             raise HTTPException(status_code=404, detail="Участник не найден.")
 
         is_self_leave = target_user_id == self.user.id
@@ -1143,34 +1236,6 @@ class ChatService:
 
         target_user = await self.session.get(User, target_user_id)
         recipients = await self.participant_ids(chat)
-        await self.session.delete(target)
-        await self.session.flush()
-
-        # Если владелец вышел — передаём права следующему или удаляем пустую группу (если никого не осталось)
-        remaining_member = await self.session.scalar(
-            select(ChatMember)
-            .where(ChatMember.chat_id == chat_id)
-            .order_by(ChatMember.joined_at.asc())
-            .limit(1)
-        )
-        if remaining_member is None:
-            await self.session.execute(delete(Message).where(Message.chat_id == chat_id))
-            await self.session.execute(delete(ChatMember).where(ChatMember.chat_id == chat_id))
-            await self.session.delete(chat)
-        else:
-            if target.role == "owner":
-                remaining_member.role = "owner"
-                chat.owner_id = remaining_member.user_id
-            target_label = target_user.display_name if target_user else f"ID {target_user_id}"
-            sys_text = (
-                f"{target_label} покинул(а) группу"
-                if is_self_leave
-                else f"{self.user.display_name} исключил(а) {target_label}"
-            )
-            await self._post_system_message(chat_id, sys_text)
-
-        await self.session.commit()
-        await self._invalidate_chat_lists(recipients)
         await self.kernel.ws_manager.send_to_many(
             recipients,
             {
@@ -1179,6 +1244,44 @@ class ChatService:
                 "user_id": target_user_id,
             },
         )
+        await self._invalidate_chat_data(chat_id, recipients)
+
+        left_at = datetime.now(timezone.utc)
+        was_owner = target.role == "owner"
+        target.is_active = False
+        target.role = "member"
+        target.left_at = left_at
+        await self.session.flush()
+
+        # Если владелец вышел — передаём права следующему активному участнику.
+        remaining_member = await self.session.scalar(
+            select(ChatMember)
+            .where(
+                ChatMember.chat_id == chat_id,
+                ChatMember.is_active.is_(True),
+            )
+            .order_by(ChatMember.joined_at.asc())
+            .limit(1)
+        )
+        if remaining_member is None:
+            chat.owner_id = None
+        else:
+            if was_owner:
+                remaining_member.role = "owner"
+                chat.owner_id = remaining_member.user_id
+            target_label = target_user.display_name if target_user else f"ID {target_user_id}"
+            sys_text = (
+                f"{target_label} покинул(а) группу"
+                if is_self_leave
+                else f"{self.user.display_name} исключил(а) {target_label}"
+            )
+            await self._post_system_message(
+                chat_id,
+                sys_text,
+                created_at=left_at + timedelta(microseconds=1),
+            )
+
+        await self.session.commit()
         return {"ok": True, "chat_id": chat_id, "user_id": target_user_id}
 
     async def change_group_member_role(

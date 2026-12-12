@@ -67,6 +67,7 @@ class ChatListItem(BaseModel):
     description: str | None = None
     avatar_url: str | None
     owner_id: int | None
+    is_member: bool = True
     peer: UserSummary | None = None
     member_count: int | None = None
     online: bool = False

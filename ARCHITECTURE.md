@@ -119,8 +119,8 @@ changes.
 | `revoked_tokens` | Unique indexed token JTI and expiry for logout revocation |
 | `friendships` | Requester/addressee user FKs, pending/accepted/declined status, unique directed pair and timestamps |
 | `user_blocks` | Blocker/blocked user FKs, unique directed pair and creation timestamp |
-| `chats` | Direct/group/AI-personal type, optional title/avatar/owner and timestamps |
-| `chat_members` | Chat/user membership, owner/admin/member role, join time and optional last-read message FK |
+| `chats` | Direct/group/AI-personal type, optional title/description/avatar/owner and timestamps |
+| `chat_members` | Chat/user membership, owner/admin/member role, `is_active` and `left_at` soft-leave state, join time and optional last-read message FK |
 | `messages` | Chat/sender FKs, sender and message types, text/media/reply metadata, deletion flags and timestamps |
 | `moderation_reports` | Reporter/target and optional chat/message FKs, reason/details, immutable message snapshot, status/resolution actor and creation time |
 | `audit_logs` | Actor FK, action key, JSON target details and creation timestamp |
@@ -287,18 +287,31 @@ HTTP and WebSocket requests reuse `get_current_user` and
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/chat/list` | List a user's chats, pinning their owned AI chat first and sorting other chats by latest visible message |
+| `GET /api/chat/list` | List a user's chats (with `is_member` status), pinning their owned AI chat first and sorting other chats by latest visible message |
 | `POST /api/chat/direct/{target_user_id}` | Find or create a direct chat with another user |
-| `GET /api/chat/{chat_id}/messages` | Return a page of messages visible to the current user, with reply excerpts |
-| `POST /api/chat/{chat_id}/messages` | Run `before_message_send`, persist text or media, fan out over WebSocket, and publish `message.created` |
+| `POST /api/chat/groups` | Create a group chat with title, optional description, and initial members |
+| `PATCH /api/chat/{chat_id}` | Update group title, description, or validated `avatar_url` (`owner` or `admin`) |
+| `GET /api/chat/{chat_id}/members` | List active members of a group chat |
+| `POST /api/chat/{chat_id}/members` | Add or reactivate group members (`owner` or `admin`) |
+| `DELETE /api/chat/{chat_id}/members/{target_user_id}` | Leave group or remove a member (`is_active=False`, `left_at` set, history preserved) |
+| `PATCH /api/chat/{chat_id}/members/{target_user_id}/role` | Promote/demote `admin`/`member` (`owner` or `admin`; `owner` and self immutable) |
+| `GET /api/chat/{chat_id}/messages` | Return a page of messages visible to the current user (capped at `left_at` for inactive members), with reply excerpts |
+| `POST /api/chat/{chat_id}/messages` | Run `before_message_send`, persist text or media, fan out to active members over WebSocket, and publish `message.created` |
 | `PATCH /api/chat/messages/{message_id}` | Edit the author's text message |
-| `DELETE /api/chat/messages/{message_id}?scope=me\|all` | Hide a message for the current user or delete the author's message for all participants |
+| `DELETE /api/chat/messages/{message_id}?scope=me\|all` | Hide a message for the current user or delete for all (author, or group `owner`/`admin` within role bounds) |
 | `WS /api/chat/ws?token=<JWT>` | Receive chat changes; send `chat.typing` and `chat.message.send` events |
 
 WebSocket server events include `chat.message.new`, `chat.message.edited`,
-`chat.message.deleted`, `chat.typing`, and `chat.error`. Typing state is stored
-in the shared cache for three seconds and relayed to the other chat members.
-Message creation is published on EventBus as `message.created` after the
+`chat.message.deleted`, `chat.group.created`, `chat.group.updated`,
+`chat.group.member_removed`, `chat.typing`, and `chat.error`. Typing state is
+stored in the shared cache for three seconds and relayed to active chat
+members. When a member leaves or is removed from a group,
+`chat.group.member_removed` is sent to active participants (including the
+removed user) and chat caches are invalidated before marking `ChatMember.is_active = False`
+with `left_at`. Inactive members retain read-only access to messages created at
+or before `left_at` (with `is_member=False` on `ChatListItem`), receive no new
+messages or group WebSocket events, and receive HTTP `403` on any write or group
+management request. Message creation is published on EventBus as `message.created` after the
 database transaction commits; the AI plugin subscribes to this event. Direct
 message sends pass participant IDs and `chat_id` to the hook pipeline so the
 social plugin can enforce its block list.

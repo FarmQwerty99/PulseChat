@@ -6,12 +6,12 @@ from types import SimpleNamespace
 import httpx
 from fastapi import FastAPI
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from core.cache import SafeCache
-from core.database import get_db
+from core.database import _apply_startup_schema_migrations, get_db
 from core.hooks import HookPipeline
 from core.registry import PluginRegistry
 from models import Base, Chat, ChatMember, Message, User
@@ -296,9 +296,25 @@ class ChatRbacTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.session_factory() as session:
             remaining = (
-                await session.scalars(select(ChatMember.user_id).where(ChatMember.chat_id == chat_id))
+                await session.scalars(
+                    select(ChatMember.user_id).where(
+                        ChatMember.chat_id == chat_id,
+                        ChatMember.is_active.is_(True),
+                    )
+                )
             ).all()
             self.assertEqual(remaining, [self.owner.id])
+
+            soft_removed = await session.scalar(
+                select(ChatMember).where(
+                    ChatMember.chat_id == chat_id,
+                    ChatMember.user_id == self.member1.id,
+                )
+            )
+            self.assertIsNotNone(soft_removed)
+            assert soft_removed is not None
+            self.assertFalse(soft_removed.is_active)
+            self.assertIsNotNone(soft_removed.left_at)
 
     async def test_delete_message_for_all_rbac_in_group(self) -> None:
         chat_id = await self._create_group_with_roles()
@@ -360,6 +376,175 @@ class ChatRbacTests(unittest.IsolatedAsyncioTestCase):
         for allowed_id in (owner_msg1.id, owner_msg2.id, member1_msg2.id):
             resp = await self.client.delete(f"/api/chat/messages/{allowed_id}?scope=all")
             self.assertEqual(resp.status_code, 200)
+
+    async def test_kicked_member_keeps_pre_leave_history_and_cannot_write_or_receive_new_events(
+        self,
+    ) -> None:
+        chat_id = await self._create_group_with_roles()
+
+        # Member1 sends a message before removal
+        self.current_user = self.member1
+        m1_resp = await self.client.post(
+            f"/api/chat/{chat_id}/messages",
+            json={"content": "Before kick"},
+        )
+        self.assertEqual(m1_resp.status_code, 200)
+        m1_id = m1_resp.json()["id"]
+
+        # Owner kicks member1
+        self.ws_manager.events.clear()
+        self.current_user = self.owner
+        kick_resp = await self.client.delete(f"/api/chat/{chat_id}/members/{self.member1.id}")
+        self.assertEqual(kick_resp.status_code, 200)
+
+        # Verify member_removed WS event was sent BEFORE post-kick system message and included member1
+        removed_events = [
+            (recipients, payload)
+            for recipients, payload in self.ws_manager.events
+            if payload.get("type") == "chat.group.member_removed"
+        ]
+        self.assertEqual(len(removed_events), 1)
+        self.assertIn(self.member1.id, removed_events[0][0])
+        removed_idx = self.ws_manager.events.index(removed_events[0])
+        new_msg_events_during_kick = [
+            (idx, recipients)
+            for idx, (recipients, payload) in enumerate(self.ws_manager.events)
+            if payload.get("type") == "chat.message.new"
+        ]
+        self.assertTrue(all(idx > removed_idx for idx, _ in new_msg_events_during_kick))
+        for _, recipients in new_msg_events_during_kick:
+            self.assertNotIn(self.member1.id, recipients)
+
+        # Verify soft-leave persisted in DB
+        async with self.session_factory() as session:
+            m1_row = await session.scalar(
+                select(ChatMember).where(
+                    ChatMember.chat_id == chat_id,
+                    ChatMember.user_id == self.member1.id,
+                )
+            )
+            self.assertIsNotNone(m1_row)
+            assert m1_row is not None
+            self.assertFalse(m1_row.is_active)
+            self.assertIsNotNone(m1_row.left_at)
+
+        # Owner sends a message AFTER kick (without background_tasks -> delivered via _finish_message_delivery or direct DB)
+        self.ws_manager.events.clear()
+        self.current_user = self.owner
+        m2_resp = await self.client.post(
+            f"/api/chat/{chat_id}/messages",
+            json={"content": "After kick secret"},
+        )
+        self.assertEqual(m2_resp.status_code, 200)
+        # Allow scheduled delivery task to complete if created
+        import asyncio
+
+        await asyncio.sleep(0.05)
+        for recipients, payload in self.ws_manager.events:
+            if payload.get("type") == "chat.message.new":
+                self.assertNotIn(self.member1.id, recipients)
+
+        # Kicked member still sees group in list with is_member=False and latest_message capped at left_at
+        self.current_user = self.member1
+        list_resp = await self.client.get("/api/chat/list")
+        self.assertEqual(list_resp.status_code, 200)
+        group_entry = next(c for c in list_resp.json()["chats"] if c["id"] == chat_id)
+        self.assertFalse(group_entry["is_member"])
+        self.assertEqual(group_entry["member_count"], 4)
+        self.assertEqual(group_entry["latest_message"]["content"], "Before kick")
+
+        # Kicked member can read history up to left_at, without post-kick messages
+        hist_resp = await self.client.get(f"/api/chat/{chat_id}/messages")
+        self.assertEqual(hist_resp.status_code, 200)
+        contents = [m["content"] for m in hist_resp.json()["messages"]]
+        self.assertIn("Before kick", contents)
+        self.assertNotIn("After kick secret", contents)
+
+        # All write/management actions by inactive member fail with 403
+        self.assertEqual(
+            (await self.client.post(f"/api/chat/{chat_id}/messages", json={"content": "nope"})).status_code,
+            403,
+        )
+        self.assertEqual(
+            (await self.client.patch(f"/api/chat/{chat_id}", json={"title": "nope"})).status_code,
+            403,
+        )
+        self.assertEqual(
+            (await self.client.post(f"/api/chat/{chat_id}/members", json={"user_ids": [self.member2.id]})).status_code,
+            403,
+        )
+        self.assertEqual(
+            (await self.client.delete(f"/api/chat/{chat_id}/members/{self.member2.id}")).status_code,
+            403,
+        )
+        self.assertEqual(
+            (
+                await self.client.patch(
+                    f"/api/chat/{chat_id}/members/{self.member2.id}/role",
+                    json={"role": "admin"},
+                )
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            (await self.client.patch(f"/api/chat/messages/{m1_id}", json={"content": "edit"})).status_code,
+            403,
+        )
+        self.assertEqual(
+            (await self.client.delete(f"/api/chat/messages/{m1_id}?scope=all")).status_code,
+            403,
+        )
+
+        # Re-adding previously kicked member reactivates existing ChatMember cleanly
+        self.current_user = self.owner
+        readd_resp = await self.client.post(
+            f"/api/chat/{chat_id}/members",
+            json={"user_ids": [self.member1.id]},
+        )
+        self.assertEqual(readd_resp.status_code, 200)
+        self.assertIn(self.member1.id, [m["user"]["id"] for m in readd_resp.json()["members"]])
+
+    async def test_startup_migration_adds_chat_member_soft_leave_columns_to_existing_sqlite(
+        self,
+    ) -> None:
+        legacy_engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with legacy_engine.begin() as conn:
+                await conn.execute(
+                    text("CREATE TABLE chats (id INTEGER PRIMARY KEY, type VARCHAR(20))")
+                )
+                await conn.execute(
+                    text(
+                        "CREATE TABLE chat_members ("
+                        "id INTEGER PRIMARY KEY, "
+                        "chat_id INTEGER, "
+                        "user_id INTEGER, "
+                        "role VARCHAR(16) DEFAULT 'member'"
+                        ")"
+                    )
+                )
+                await conn.execute(text("INSERT INTO chats (id, type) VALUES (1, 'group')"))
+                await conn.execute(
+                    text(
+                        "INSERT INTO chat_members (id, chat_id, user_id, role) "
+                        "VALUES (1, 1, 10, 'owner')"
+                    )
+                )
+                await _apply_startup_schema_migrations(conn, is_postgresql=False)
+
+                cols = {
+                    row[1]
+                    for row in (await conn.execute(text("PRAGMA table_info(chat_members)"))).fetchall()
+                }
+                self.assertIn("is_active", cols)
+                self.assertIn("left_at", cols)
+                row = (
+                    await conn.execute(text("SELECT is_active, left_at FROM chat_members WHERE id = 1"))
+                ).one()
+                self.assertEqual(row[0], 1)
+                self.assertIsNone(row[1])
+        finally:
+            await legacy_engine.dispose()
 
 
 if __name__ == "__main__":

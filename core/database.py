@@ -130,26 +130,66 @@ if not IS_POSTGRESQL:
         cursor.close()
 
 
+async def _apply_startup_schema_migrations(connection: Any, *, is_postgresql: bool) -> None:
+    if is_postgresql:
+        await connection.execute(
+            text(
+                "ALTER TABLE chats "
+                "ADD COLUMN IF NOT EXISTS description VARCHAR(300)"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE chat_members "
+                "ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE chat_members "
+                "ADD COLUMN IF NOT EXISTS left_at TIMESTAMPTZ"
+            )
+        )
+        await connection.execute(
+            text("UPDATE chat_members SET is_active = TRUE WHERE is_active IS NULL")
+        )
+        return
+
+    chat_cols = {
+        col[1]
+        for col in (await connection.execute(text("PRAGMA table_info(chats)"))).fetchall()
+    }
+    if "description" not in chat_cols:
+        await connection.execute(
+            text("ALTER TABLE chats ADD COLUMN description VARCHAR(300)")
+        )
+
+    member_cols = {
+        col[1]
+        for col in (await connection.execute(text("PRAGMA table_info(chat_members)"))).fetchall()
+    }
+    if "is_active" not in member_cols:
+        await connection.execute(
+            text("ALTER TABLE chat_members ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1")
+        )
+    if "left_at" not in member_cols:
+        await connection.execute(
+            text("ALTER TABLE chat_members ADD COLUMN left_at DATETIME")
+        )
+    await connection.execute(
+        text("UPDATE chat_members SET is_active = 1 WHERE is_active IS NULL")
+    )
+
+
 async def init_db() -> dict[str, str]:
     try:
         async with asyncio.timeout(DATABASE_OPERATION_TIMEOUT):
             async with engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
-                if IS_POSTGRESQL:
-                    await connection.execute(
-                        text(
-                            "ALTER TABLE chats "
-                            "ADD COLUMN IF NOT EXISTS description VARCHAR(300)"
-                        )
-                    )
-                else:
-                    cols = (
-                        await connection.execute(text("PRAGMA table_info(chats)"))
-                    ).fetchall()
-                    if not any(col[1] == "description" for col in cols):
-                        await connection.execute(
-                            text("ALTER TABLE chats ADD COLUMN description VARCHAR(300)")
-                        )
+                await _apply_startup_schema_migrations(
+                    connection,
+                    is_postgresql=IS_POSTGRESQL,
+                )
 
         logger.info("Database schema is ready", extra={"module_context": "database"})
         return {
