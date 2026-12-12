@@ -1584,6 +1584,18 @@ async function openCreateGroupModal() {
 
 /* ================= МОДАЛКА УПРАВЛЕНИЯ ГРУППОЙ ================= */
 
+function renderGroupDescription(container, description) {
+  const paragraph = document.createElement("p");
+  if (description) {
+    paragraph.className = "chat-drawer-desc-text";
+    paragraph.textContent = description;
+  } else {
+    paragraph.className = "chat-drawer-desc-empty";
+    paragraph.textContent = "Описание группы пока не добавлено";
+  }
+  container.replaceChildren(paragraph);
+}
+
 async function openGroupInfoModal(chat) {
   document.querySelector("[data-chat-modal]")?.remove();
   const membersData = await api(`/api/chat/${chat.id}/members`);
@@ -1604,9 +1616,9 @@ async function openGroupInfoModal(chat) {
 
       <div class="chat-drawer-scroll">
         <section class="chat-drawer-hero">
-          <div class="chat-drawer-avatar">${(chat.title || "Г").slice(0, 1).toUpperCase()}</div>
-          <h4 class="chat-drawer-title" data-drawer-title>${chat.title || "Группа"}</h4>
-          <span class="chat-drawer-subtitle" data-drawer-count>Группа · ${pluralMembers(members.length)}</span>
+          <div class="chat-drawer-avatar" data-drawer-avatar></div>
+          <h4 class="chat-drawer-title" data-drawer-title></h4>
+          <span class="chat-drawer-subtitle" data-drawer-count></span>
         </section>
 
         <section class="chat-drawer-section">
@@ -1614,21 +1626,15 @@ async function openGroupInfoModal(chat) {
             <span>Описание и название</span>
             ${canManage ? `<button type="button" class="chat-drawer-edit-toggle" data-toggle-edit-group>✎ Изменить</button>` : ""}
           </div>
-          <div class="chat-drawer-desc-view" data-group-desc-view>
-            ${
-              chat.description
-                ? `<p class="chat-drawer-desc-text">${chat.description}</p>`
-                : `<p class="chat-drawer-desc-empty">Описание группы пока не добавлено</p>`
-            }
-          </div>
+          <div class="chat-drawer-desc-view" data-group-desc-view></div>
           ${
             canManage
               ? `<form class="chat-drawer-edit-form" data-group-edit-form hidden>
                    <label class="chat-drawer-label">Название группы
-                     <input type="text" class="chat-modal-input" data-edit-group-title maxlength="120" value="${(chat.title || "").replaceAll('"', "&quot;")}">
+                     <input type="text" class="chat-modal-input" data-edit-group-title maxlength="120">
                    </label>
                    <label class="chat-drawer-label">Описание
-                     <textarea class="chat-modal-textarea" data-edit-group-desc maxlength="300" placeholder="Расскажите, о чём эта группа...">${chat.description || ""}</textarea>
+                     <textarea class="chat-modal-textarea" data-edit-group-desc maxlength="300" placeholder="Расскажите, о чём эта группа..."></textarea>
                    </label>
                    <div class="chat-drawer-edit-actions">
                      <button type="button" class="chat-modal-btn is-small is-ghost" data-cancel-edit-group>Отмена</button>
@@ -1641,7 +1647,7 @@ async function openGroupInfoModal(chat) {
 
         <section class="chat-drawer-section">
           <div class="chat-drawer-section-head">
-            <span data-members-heading>Участники (${members.length})</span>
+            <span data-members-heading></span>
           </div>
           ${
             canManage
@@ -1662,6 +1668,18 @@ async function openGroupInfoModal(chat) {
   `;
   document.body.append(backdrop);
   requestAnimationFrame(() => backdrop.classList.add("is-open"));
+
+  const drawerAvatar = backdrop.querySelector("[data-drawer-avatar]");
+  const drawerTitle = backdrop.querySelector("[data-drawer-title]");
+  const descView = backdrop.querySelector("[data-group-desc-view]");
+  drawerAvatar.textContent = (chat.title || "Г").slice(0, 1).toUpperCase();
+  drawerTitle.textContent = chat.title || "Группа";
+  renderGroupDescription(descView, chat.description);
+
+  const titleField = backdrop.querySelector("[data-edit-group-title]");
+  const descField = backdrop.querySelector("[data-edit-group-desc]");
+  if (titleField) titleField.value = chat.title || "";
+  if (descField) descField.value = chat.description || "";
 
   const closeDrawer = () => {
     backdrop.classList.remove("is-open");
@@ -1771,7 +1789,6 @@ async function openGroupInfoModal(chat) {
 
   if (canManage) {
     const editToggle = backdrop.querySelector("[data-toggle-edit-group]");
-    const descView = backdrop.querySelector("[data-group-desc-view]");
     const editForm = backdrop.querySelector("[data-group-edit-form]");
     const cancelEditBtn = backdrop.querySelector("[data-cancel-edit-group]");
 
@@ -1805,11 +1822,9 @@ async function openGroupInfoModal(chat) {
             Object.assign(activeChat, res.chat);
             setHeader(activeChat);
           }
-          backdrop.querySelector("[data-drawer-title]").textContent = res.chat.title || "Группа";
-          backdrop.querySelector(".chat-drawer-avatar").textContent = (res.chat.title || "Г").slice(0, 1).toUpperCase();
-          descView.innerHTML = res.chat.description
-            ? `<p class="chat-drawer-desc-text">${res.chat.description}</p>`
-            : `<p class="chat-drawer-desc-empty">Описание группы пока не добавлено</p>`;
+          drawerTitle.textContent = res.chat.title || "Группа";
+          drawerAvatar.textContent = (res.chat.title || "Г").slice(0, 1).toUpperCase();
+          renderGroupDescription(descView, res.chat.description);
         }
         editForm.hidden = true;
         descView.hidden = false;
@@ -2208,6 +2223,21 @@ function initSidebarSearch() {
           return;
         }
 
+        const createSearchResultButton = (titleText, subtitleText, onClick) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.style.cssText =
+            "display:flex; flex-direction:column; align-items:flex-start; padding:8px 10px; border-radius:10px; border:none; background:rgba(255,255,255,0.06); color:inherit; cursor:pointer; text-align:left;";
+          const strong = document.createElement("strong");
+          strong.textContent = titleText;
+          const span = document.createElement("span");
+          span.style.cssText = "opacity:0.65; font-size:12px;";
+          span.textContent = subtitleText;
+          btn.append(strong, span);
+          btn.addEventListener("click", onClick);
+          return btn;
+        };
+
         if (matchedGroups.length) {
           const label = document.createElement("div");
           label.textContent = "ГРУППЫ";
@@ -2215,18 +2245,13 @@ function initSidebarSearch() {
           resultsBox.appendChild(label);
 
           matchedGroups.forEach((group) => {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.style.cssText =
-              "display:flex; flex-direction:column; align-items:flex-start; padding:8px 10px; border-radius:10px; border:none; background:rgba(255,255,255,0.06); color:inherit; cursor:pointer; text-align:left;";
             const sub = group.description || `${group.member_count || ""} участн.`.trim();
-            btn.innerHTML = `<strong>${group.title || "Группа"}</strong><span style="opacity:0.65; font-size:12px;">${sub}</span>`;
-
-            btn.addEventListener("click", async () => {
-              clearSearch();
-              await openChat(group);
-            });
-            resultsBox.appendChild(btn);
+            resultsBox.appendChild(
+              createSearchResultButton(group.title || "Группа", sub, async () => {
+                clearSearch();
+                await openChat(group);
+              })
+            );
           });
         }
 
@@ -2237,17 +2262,12 @@ function initSidebarSearch() {
           resultsBox.appendChild(label);
 
           matchedUsers.forEach((user) => {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.style.cssText =
-              "display:flex; flex-direction:column; align-items:flex-start; padding:8px 10px; border-radius:10px; border:none; background:rgba(255,255,255,0.06); color:inherit; cursor:pointer; text-align:left;";
-            btn.innerHTML = `<strong>${user.display_name}</strong><span style="opacity:0.65; font-size:12px;">@${user.username}</span>`;
-
-            btn.addEventListener("click", async () => {
-              clearSearch();
-              await window.PulseChat.openDirectChat(user.id);
-            });
-            resultsBox.appendChild(btn);
+            resultsBox.appendChild(
+              createSearchResultButton(user.display_name || "", `@${user.username || ""}`, async () => {
+                clearSearch();
+                await window.PulseChat.openDirectChat(user.id);
+              })
+            );
           });
         }
       } catch (err) {

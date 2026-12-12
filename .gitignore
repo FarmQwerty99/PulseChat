@@ -1,13 +1,42 @@
+# Environment & Secrets
 .env
+.env.*
+!.env.example
+
+# Virtual environments
 .venv/
 venv/
+env/
+
+# Python cache & build
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Tests & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Databases & Media
 *.db
+*.db-wal
+*.db-shm
+*.sqlite
 *.sqlite3
-.DS_Store
-.vscode/
-local_media/
 local_pulse.db
 local_pulse.db-wal
 local_pulse.db-shm
+local_media/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

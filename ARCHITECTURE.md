@@ -229,11 +229,10 @@ The API includes:
 | `POST /api/auth/password/request-code` | Request a password-reset code |
 | `POST /api/auth/password/confirm` | Confirm the code and update the password |
 
-Without SMTP, verification codes are logged and returned as `dev_code`.
-Currently this fallback is not restricted to local mode: setting
-`ENV=production` alone does not prevent the code from being returned. Do not
-expose a deployment without SMTP; remove this response fallback or explicitly
-gate it to isolated development. See [SECURITY-REVIEW.md](SECURITY-REVIEW.md).
+When SMTP is not configured, verification and password-reset code requests fail
+closed with HTTP `503` (both in local and production environments), and codes
+are never returned in API responses or written to logs. See
+[SECURITY-REVIEW.md](SECURITY-REVIEW.md).
 Other plugins can reuse `get_current_user` and
 `get_current_user_ws` from `plugins.auth.dependencies` to authenticate HTTP and
 WebSocket requests.
@@ -426,10 +425,10 @@ Use one application worker with the current in-process WebSocket manager and
 scheduler. Multi-worker deployment requires shared WebSocket fan-out and
 coordinated background-task execution.
 
-## Current security findings (2026-12-12)
+## Current security status (2026-12-12)
 
-The latest review found two high-severity issues: stored HTML injection in
-chat/profile UI fields and verification codes returned by the auth API when
-SMTP is absent, including outside local mode. These are not fixed by this
-documentation update. Review [SECURITY-REVIEW.md](SECURITY-REVIEW.md) for
-evidence, impact, and remediation guidance before exposing the service publicly.
+Both high-severity issues from the 2026-12-12 review (stored HTML injection in
+chat/group/search UI and `dev_code` fallback when SMTP is absent) have been
+resolved and covered by regression tests in `tests/`. Remaining hardening items
+(cookie-based JWT storage, short-lived WebSocket tickets, Compose credentials,
+and CSP) are tracked in [SECURITY-REVIEW.md](SECURITY-REVIEW.md).

@@ -138,6 +138,7 @@ class AuthService:
         email: str | None,
         current_user: User | None,
     ) -> dict[str, Any]:
+        self._ensure_smtp_configured()
         normalized_email = (
             current_user.email
             if current_user is not None
@@ -286,6 +287,21 @@ class AuthService:
         await self._broadcast_profile_update(user)
         return user
 
+    def _ensure_smtp_configured(self) -> tuple[str, int, str, str | None]:
+        smtp_host = (self.kernel.settings.smtp_host or "").strip()
+        smtp_user = (self.kernel.settings.smtp_user or "").strip()
+        if not smtp_host or not smtp_user:
+            raise HTTPException(
+                status_code=503,
+                detail="Отправка писем не настроена. Обратитесь к администратору.",
+            )
+        smtp_password = (
+            self.kernel.settings.smtp_password.get_secret_value()
+            if self.kernel.settings.smtp_password is not None
+            else None
+        )
+        return smtp_host, self.kernel.settings.smtp_port, smtp_user, smtp_password
+
     async def _issue_code(
         self,
         *,
@@ -294,6 +310,7 @@ class AuthService:
         subject: str,
         rate_limit: bool = True,
     ) -> dict[str, Any]:
+        self._ensure_smtp_configured()
         rate_key = f"auth:code-request:{purpose}:{email}"
         if rate_limit and await self.kernel.cache.exists(rate_key):
             raise HTTPException(
@@ -319,34 +336,15 @@ class AuthService:
                 is_used=False,
             )
         )
-        dev_code: str | None = None
-        smtp_configured = bool(
-            self.kernel.settings.smtp_host and self.kernel.settings.smtp_user
-        )
-        if smtp_configured:
-                await self._send_email_code(email, code, subject)
-        else:
-                dev_code = code
-                logger.warning(
-                    "EMAIL VERIFICATION CODE (SMTP disabled) for %s: %s",
-                    email,
-                    code,
-                    extra={"module_context": "auth"},
-                )
-        
+        await self._send_email_code(email, code, subject)
         await self.session.commit()
         return {
             "ok": True,
             "message": "Код подтверждения отправлен на email.",
-            "dev_code": dev_code,
         }
 
-    async def _send_email_code(self, email: str, code: str, subject: str) -> bool:
-        smtp_host = self.kernel.settings.smtp_host
-        smtp_user = self.kernel.settings.smtp_user
-        if not smtp_host or not smtp_user:
-            logger.warning("SMTP не настроен. Код для %s: %s", email, code)
-            return False  # сигнал роутеру отдать dev_code в JSON, чтобы UI подставил/показал его
+    async def _send_email_code(self, email: str, code: str, subject: str) -> None:
+        smtp_host, smtp_port, smtp_user, smtp_password = self._ensure_smtp_configured()
 
         def send() -> None:
             message = EmailMessage()

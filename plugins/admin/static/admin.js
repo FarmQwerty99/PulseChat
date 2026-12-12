@@ -70,6 +70,19 @@ function escapeHtml(value) {
   })[character]);
 }
 
+function safeMediaHref(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const parsed = new URL(value.trim(), window.location.origin);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function formatDate(value) {
   if (!value) return "—";
   const date = new Date(value);
@@ -302,7 +315,9 @@ function renderReports(result) {
 function renderReport(report) {
   const snapshot = report.message_snapshot || {};
   const preview = snapshot.content || (snapshot.media_url ? "Медиафайл" : "Сообщение без текста");
+  const mediaHref = safeMediaHref(snapshot.media_url);
   const statuses = { pending: "Открыта", resolved: "Решена", dismissed: "Отклонена" };
+  const safeStatus = Object.hasOwn(statuses, report.status) ? report.status : "unknown";
   const actionButtons = report.status !== "pending" ? "" : `<div class="admin-report-actions">
     <button type="button" class="admin-button" data-report-action="dismiss" data-report-id="${report.id}">Отклонить</button>
     ${report.message_id ? `<button type="button" class="admin-button is-danger" data-report-action="delete_message" data-report-id="${report.id}">Удалить сообщение</button>` : ""}
@@ -310,10 +325,10 @@ function renderReport(report) {
     <button type="button" class="admin-button is-danger" data-report-action="ban_user" data-ban-duration="permanent" data-report-id="${report.id}">Бан навсегда</button>
   </div>`;
   return `<article class="admin-report-card">
-    <div class="admin-report-heading"><div><strong>@${escapeHtml(report.target_username)}</strong><span class="admin-report-status status-${report.status}">${statuses[report.status] || report.status}</span></div><time>${escapeHtml(formatDate(report.created_at))}</time></div>
+    <div class="admin-report-heading"><div><strong>@${escapeHtml(report.target_username)}</strong><span class="admin-report-status status-${safeStatus}">${escapeHtml(statuses[report.status] || report.status)}</span></div><time>${escapeHtml(formatDate(report.created_at))}</time></div>
     <div class="admin-report-meta"><span>Причина: <strong>${escapeHtml(REASON_LABELS[report.reason] || report.reason)}</strong></span><span>Отправитель: @${escapeHtml(report.reporter_username)}</span></div>
     <blockquote class="admin-report-snapshot">${escapeHtml(preview)}</blockquote>
-    ${snapshot.media_url ? `<a class="admin-report-media" href="${escapeHtml(snapshot.media_url)}" target="_blank" rel="noopener noreferrer">Открыть вложение ↗</a>` : ""}
+    ${mediaHref ? `<a class="admin-report-media" href="${escapeHtml(mediaHref)}" target="_blank" rel="noopener noreferrer">Открыть вложение ↗</a>` : ""}
     ${report.details ? `<p class="admin-report-details">${escapeHtml(report.details)}</p>` : ""}
     ${actionButtons}
   </article>`;
