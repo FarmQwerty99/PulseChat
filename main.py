@@ -258,7 +258,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
 
-
+@app.api_route("/ping", methods=["GET", "HEAD"], include_in_schema=False)
+async def ping():
+    return {"ok": True}
 @app.middleware("http")
 async def server_timing_middleware(request: Request, call_next):
     metrics = RequestPerformance()
