@@ -18,7 +18,7 @@ class Settings(BaseSettings):
 
     app_name: str = Field(default="PulseChat Enterprise", validation_alias="APP_NAME")
     app_version: str = Field(default="2.0.0", validation_alias="APP_VERSION")
-    env: Literal["local", "production"] = Field(default="local", validation_alias="ENV")
+    env: Literal["local", "staging", "production"] = Field(default="local", validation_alias="ENV")
     secret_key: SecretStr = Field(
         default_factory=lambda: SecretStr(secrets.token_urlsafe(48)),
         validation_alias="SECRET_KEY",

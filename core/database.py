@@ -63,6 +63,8 @@ def get_async_database_url() -> str:
 
 DATABASE_URL = get_async_database_url()
 IS_POSTGRESQL = DATABASE_URL.startswith("postgresql+asyncpg://")
+POSTGRES_SCHEMA = "staging" if settings.env == "staging" else "public"
+
 _connect_args: dict[str, Any] = (
     {"statement_cache_size": 0}
     if IS_POSTGRESQL
@@ -119,7 +121,14 @@ def _after_cursor_execute(
 
 event.listen(engine.sync_engine, "before_cursor_execute", _before_cursor_execute)
 event.listen(engine.sync_engine, "after_cursor_execute", _after_cursor_execute)
-if not IS_POSTGRESQL:
+
+if IS_POSTGRESQL:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _set_postgres_search_path(dbapi_connection: Any, _connection_record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute(f"SET search_path TO {POSTGRES_SCHEMA};")
+        cursor.close()
+else:
     @event.listens_for(engine.sync_engine, "connect")
     def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
         cursor = dbapi_connection.cursor()
@@ -185,13 +194,24 @@ async def init_db() -> dict[str, str]:
     try:
         async with asyncio.timeout(DATABASE_OPERATION_TIMEOUT):
             async with engine.begin() as connection:
+                if IS_POSTGRESQL:
+                    await connection.execute(
+                        text(f"CREATE SCHEMA IF NOT EXISTS {POSTGRES_SCHEMA}")
+                    )
+                    await connection.execute(
+                        text(f"SET search_path TO {POSTGRES_SCHEMA}")
+                    )
                 await connection.run_sync(Base.metadata.create_all)
                 await _apply_startup_schema_migrations(
                     connection,
                     is_postgresql=IS_POSTGRESQL,
                 )
 
-        logger.info("Database schema is ready", extra={"module_context": "database"})
+        logger.info(
+            "Database schema is ready (schema=%s)",
+            POSTGRES_SCHEMA if IS_POSTGRESQL else "sqlite",
+            extra={"module_context": "database"},
+        )
         return {
             "status": "awake",
             "backend": "postgresql" if IS_POSTGRESQL else "sqlite",
@@ -207,6 +227,8 @@ async def init_db() -> dict[str, str]:
 
 async def get_db() -> AsyncIterator[AsyncSession]:
     async with db_session_factory() as session:
+        if IS_POSTGRESQL and POSTGRES_SCHEMA != "public":
+            await session.execute(text(f"SET LOCAL search_path TO {POSTGRES_SCHEMA}"))
         yield session
 
 
