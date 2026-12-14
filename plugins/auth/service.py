@@ -202,6 +202,7 @@ class AuthService:
         user: User,
         payload: ProfileUpdate,
     ) -> User:
+        
         changes = payload.model_dump(exclude_unset=True)
         new_username = changes.get("username")
         if new_username and new_username != user.username:
@@ -234,6 +235,7 @@ class AuthService:
             user.display_name = changes["display_name"]
         if "bio" in changes:
             user.bio = changes["bio"]
+        user = await self.session.merge(user)
         try:
             await self.session.commit()
         except IntegrityError as exc:
@@ -242,8 +244,9 @@ class AuthService:
         await self.session.refresh(user)
         await self._broadcast_profile_update(user)
         return user
-
+    
     async def upload_avatar(self, user: User, upload: UploadFile) -> User:
+        
         filename = upload.filename or ""
         extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
         if extension not in {"jpg", "jpeg", "png", "webp"}:
@@ -267,6 +270,7 @@ class AuthService:
         )
         previous_url = user.avatar_url
         user.avatar_url = avatar_url
+        user = await self.session.merge(user)
         try:
             await self.session.commit()
         except Exception:
