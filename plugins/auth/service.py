@@ -303,12 +303,7 @@ class AuthService:
         smtp_config = self._smtp_config()
         if smtp_config is not None:
             return smtp_config
-        if self.kernel.settings.env == "local":
-            return None
-        raise HTTPException(
-            status_code=503,
-            detail="Отправка писем не настроена. Обратитесь к администратору.",
-        )
+        return None
 
     async def _issue_code(
         self,
