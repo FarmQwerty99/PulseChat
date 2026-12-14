@@ -151,7 +151,7 @@ async def _resolve_user(
     user_cache_key = f"auth:user:v2:{user_id}"
     cached_user = await cache.get(user_cache_key)
     if isinstance(cached_user, dict):
-        user = await session.merge(_deserialize_user(cached_user), load=False)
+        user = await session.merge(_deserialize_user(cached_user))
     else:
         user = await session.get(User, user_id)
         if user is None:
