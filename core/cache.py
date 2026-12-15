@@ -323,3 +323,15 @@ class SafeCache:
             return await asyncio.gather(*(self._memory.exists(key) for key in scoped_keys))
         finally:
             record_redis_operation(time.perf_counter() - started_at)
+
+    async def ping(self) -> bool:
+        if not self.is_redis_active or self._redis is None:
+            return False
+        started_at = time.perf_counter()
+        try:
+            return bool(await self._redis.ping())
+        except Exception:
+            await self._fallback("ping")
+            return False
+        finally:
+            record_redis_operation(time.perf_counter() - started_at)
