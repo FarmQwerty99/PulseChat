@@ -324,14 +324,16 @@ class SafeCache:
         finally:
             record_redis_operation(time.perf_counter() - started_at)
 
-    async def ping(self) -> bool:
+    async def ping(self) -> dict[str, Any]:
         if not self.is_redis_active or self._redis is None:
-            return False
+            return {"status": "memory", "active": False}
         started_at = time.perf_counter()
         try:
-            return bool(await self._redis.ping())
+            await self._redis.ping()
+            latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
+            return {"status": "awake", "active": True, "latency_ms": latency_ms}
         except Exception:
             await self._fallback("ping")
-            return False
+            return {"status": "error", "active": False}
         finally:
             record_redis_operation(time.perf_counter() - started_at)

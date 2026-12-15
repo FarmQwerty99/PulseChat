@@ -171,7 +171,7 @@ class StorageService:
             raise ValueError("Storage object path escapes the local media directory")
         return destination
 
-    @staticmethod
+    
     def _normalize_key(self, file_path: str) -> str:
         if not file_path or "\\" in file_path:
             raise ValueError("Storage object path must be a non-empty POSIX path")
