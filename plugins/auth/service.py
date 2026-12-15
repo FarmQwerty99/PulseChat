@@ -12,7 +12,7 @@ from typing import Any, Literal
 import bcrypt
 import jwt
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -235,15 +235,30 @@ class AuthService:
             user.display_name = changes["display_name"]
         if "bio" in changes:
             user.bio = changes["bio"]
-        user = await self.session.merge(user)
+
+        update_values: dict[str, Any] = {}
+        if new_username and new_username != user.username:
+            update_values["username"] = user.username
+            update_values["username_changed_at"] = user.username_changed_at
+        if "display_name" in changes:
+            update_values["display_name"] = user.display_name
+        if "bio" in changes:
+            update_values["bio"] = user.bio
+
         try:
+            if update_values:
+                await self.session.execute(
+                    update(User).where(User.id == user.id).values(**update_values)
+                )
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
             raise HTTPException(status_code=409, detail="Это имя пользователя уже занято.") from exc
-        await self.session.refresh(user)
-        await self._broadcast_profile_update(user)
-        return user
+
+        fresh_user = await self.session.scalar(select(User).where(User.id == user.id))
+        assert fresh_user is not None
+        await self._broadcast_profile_update(fresh_user)
+        return fresh_user
     
     async def upload_avatar(self, user: User, upload: UploadFile) -> User:
         
@@ -269,9 +284,12 @@ class AuthService:
             mime_type,
         )
         previous_url = user.avatar_url
-        user.avatar_url = avatar_url
-        user = await self.session.merge(user)
         try:
+            await self.session.execute(
+                update(User)
+                .where(User.id == user.id)
+                .values(avatar_url=avatar_url)
+            )
             await self.session.commit()
         except Exception:
             await self.session.rollback()
@@ -280,7 +298,9 @@ class AuthService:
             except Exception:
                 logger.exception("Could not clean up an orphaned avatar upload")
             raise
-        await self.session.refresh(user)
+
+        fresh_user = await self.session.scalar(select(User).where(User.id == user.id))
+        assert fresh_user is not None
         if previous_url and previous_url.startswith("/media/"):
             previous_key = previous_url.removeprefix("/media/")
             if previous_key != object_key:
@@ -288,8 +308,8 @@ class AuthService:
                     await self.kernel.storage.delete_file(previous_key)
                 except Exception:
                     logger.exception("Could not remove the previous local avatar")
-        await self._broadcast_profile_update(user)
-        return user
+        await self._broadcast_profile_update(fresh_user)
+        return fresh_user
 
     def _smtp_config(self) -> tuple[str, int, str, str | None] | None:
         smtp_host = (self.kernel.settings.smtp_host or "").strip()
@@ -514,9 +534,9 @@ class AuthService:
             ).all()
         )
         recipients = list(set(peer_ids) | {user.id})
-        await self.kernel.cache.delete_many(
-            [f"chat:list:v1:{uid}" for uid in recipients]
-        )
+        cache_keys = [f"chat:list:v1:{uid}" for uid in recipients]
+        cache_keys.append(f"auth:user:v2:{user.id}")
+        await self.kernel.cache.delete_many(cache_keys)
         await self.kernel.ws_manager.send_to_many(
             recipients,
             {
