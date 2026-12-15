@@ -77,6 +77,7 @@ _engine_kwargs: dict[str, Any] = (
         "max_overflow": 10,
         "pool_recycle": 300,
         "pool_pre_ping": False,
+        "execution_options": {"schema_translate_map": {None: POSTGRES_SCHEMA}},
     }
     if IS_POSTGRESQL
     else {}
@@ -122,13 +123,7 @@ def _after_cursor_execute(
 event.listen(engine.sync_engine, "before_cursor_execute", _before_cursor_execute)
 event.listen(engine.sync_engine, "after_cursor_execute", _after_cursor_execute)
 
-if IS_POSTGRESQL:
-    @event.listens_for(engine.sync_engine, "connect")
-    def _set_postgres_search_path(dbapi_connection: Any, _connection_record: Any) -> None:
-        cursor = dbapi_connection.cursor()
-        cursor.execute(f"SET search_path TO {POSTGRES_SCHEMA};")
-        cursor.close()
-else:
+if not IS_POSTGRESQL:
     @event.listens_for(engine.sync_engine, "connect")
     def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
         cursor = dbapi_connection.cursor()

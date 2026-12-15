@@ -172,7 +172,7 @@ class StorageService:
         return destination
 
     @staticmethod
-    def _normalize_key(file_path: str) -> str:
+    def _normalize_key(self, file_path: str) -> str:
         if not file_path or "\\" in file_path:
             raise ValueError("Storage object path must be a non-empty POSIX path")
         path = PurePosixPath(file_path)
@@ -182,7 +182,11 @@ class StorageService:
             or any(part in {"", ".", ".."} for part in path.parts)
         ):
             raise ValueError("Storage object path must not be absolute or traverse directories")
-        return path.as_posix()
+        clean_path = path.as_posix()
+        env_prefix = f"{self._settings.env}/"
+        if not clean_path.startswith(env_prefix):
+            return f"{env_prefix}{clean_path}"
+        return clean_path
 
     @staticmethod
     def _read_content(content: bytes | bytearray | BinaryIO) -> bytes:
