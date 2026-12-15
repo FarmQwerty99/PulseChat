@@ -218,7 +218,8 @@ async def _safe_cache_status(cache: SafeCache) -> tuple[dict[str, str | bool], b
 async def lifespan(app: FastAPI):
     app.state.started_at = time.monotonic()
     app.state.cache = SafeCache(
-        settings.redis_url.get_secret_value() if settings.redis_url else None
+        settings.redis_url.get_secret_value() if settings.redis_url else None,
+        namespace=settings.env,
     )
     app.state.registry = PluginRegistry()
     app.state.event_bus = EventBus(app.state.registry)
