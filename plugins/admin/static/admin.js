@@ -353,6 +353,7 @@ function renderUsers(result) {
 }
 
 function renderUser(user, canChangeRoles) {
+  const inspectAction = `<button type="button" class="admin-button" data-user-inspect="${user.id}">Инспектор</button>`;
   const badgeClass = user.is_banned ? "is-banned" : `role-${user.global_role}`;
   const banText = user.is_banned
     ? user.banned_until
@@ -377,10 +378,12 @@ function renderUser(user, canChangeRoles) {
     <div class="admin-user-avatar">${escapeHtml((user.display_name || user.username || "?").slice(0, 1).toUpperCase())}</div>
     <div class="admin-user-identity"><strong>${escapeHtml(user.display_name)}</strong><span>@${escapeHtml(user.username)} · #${escapeHtml(user.public_id)}</span><small>${escapeHtml(user.email)}</small></div>
     <span class="admin-user-badge ${badgeClass}">${escapeHtml(banText)}</span>
+    ${inspectAction}
     ${roleControl}
     ${banAction}
   </article>`;
 }
+
 
 function renderAudit(result) {
   const content = adminDialog?.querySelector("[data-admin-content]");
@@ -391,6 +394,11 @@ function renderAudit(result) {
 }
 
 async function handleAdminClick(event) {
+  const inspectBtn = event.target.closest("[data-user-inspect]");
+  if (inspectBtn) {
+    window.PulseProfile?.openModeratorInspector(Number(inspectBtn.dataset.userInspect));
+    return;
+  }
   const tab = event.target.closest("[data-admin-tab]");
   if (tab) {
     loadAdminTab(tab.dataset.adminTab).catch(showError);
@@ -531,10 +539,7 @@ async function openReportDialog(messageId) {
   }
   const result = await api("/api/chat/list");
   const chat = (result.chats || []).find((item) => item.id === activeChatId);
-  if (!chat || chat.type !== "direct" || !chat.peer?.id) {
-    toast("На сообщения ИИ пожаловаться нельзя.", "warning");
-    return;
-  }
+  
   const dialog = window.PulseCore.openModal(reportMarkup(messageId, chat.peer), {
     maxWidth: "480px",
   });

@@ -8,6 +8,8 @@ const VOICE_LIMIT = 10 * 1024 * 1024;
 let toolsRoot = null;
 let lightbox = null;
 let lightboxImage = null;
+let lightboxExtraAction = null;
+let lightboxExtraButton = null;
 let lightboxUrl = null;
 let stickerLightbox = null;
 let lightboxScale = 1;
@@ -134,6 +136,7 @@ function buildLightbox() {
     ["reset", "100%", "Сбросить масштаб"],
     ["zoom-in", "+", "Увеличить"],
     ["download", "Скачать", "Скачать изображение"],
+    ["extra_action", "Подробнее","Открыть профиль"],
     ["close", "✕", "Закрыть просмотр"],
   ];
   for (const [action, label, title] of definitions) {
@@ -144,6 +147,8 @@ function buildLightbox() {
     button.setAttribute("aria-label", title);
     toolbar.append(button);
   }
+  lightboxExtraButton = toolbar.querySelector('[data-lightbox-action="extra-action"]');
+  if (lightboxExtraButton) lightboxExtraButton.hidden = true;
   lightboxImage = createElement("img", "media-lightbox-image");
   lightboxImage.alt = "Полноразмерное изображение";
   lightbox.append(toolbar, lightboxImage);
@@ -420,9 +425,19 @@ function closeStickerLightbox() {
   if (!lightbox || lightbox.hidden) document.body.classList.remove("media-lightbox-open");
 }
 
-function openLightbox(url) {
+function openLightbox(url, options = {}) {
+  if (!url || !lightbox || !lightboxImage) return;
   lightboxUrl = url;
   lightboxImage.src = url;
+  lightboxExtraAction = typeof options.onAction === "function" ? options.onAction : null;
+  if (lightboxExtraButton) {
+    if (lightboxExtraAction) {
+      lightboxExtraButton.textContent = options.actionLabel || "Подробнее";
+      lightboxExtraButton.hidden = false;
+    } else {
+      lightboxExtraButton.hidden = true;
+    }
+  }
   lightbox.hidden = false;
   document.body.classList.add("media-lightbox-open");
   setZoom(1);
@@ -434,6 +449,8 @@ function closeLightbox() {
   lightbox.hidden = true;
   lightboxImage.removeAttribute("src");
   lightboxUrl = null;
+  lightboxExtraAction = null;
+  if (lightboxExtraButton) lightboxExtraButton.hidden = true;
   if (!stickerLightbox || stickerLightbox.hidden) document.body.classList.remove("media-lightbox-open");
   setZoom(1);
 }
@@ -477,7 +494,12 @@ async function handleLightboxAction(action) {
     link.download = fileName ? decodeURIComponent(fileName) : "pulsechat-image";
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }else if (action === "extra-action") {
+    const callback = lightboxExtraAction;
+    closeLightbox();
+    if (callback) callback();
   }
+  
 }
 
 function handleAudioEvent(event) {
@@ -884,6 +906,7 @@ function initialize() {
   for (const eventName of ["play", "pause", "ended", "error", "timeupdate", "loadedmetadata", "durationchange", "seeked"]) {
     document.addEventListener(eventName, handleAudioEvent, true);
   }
+  window.PulseMedia = { openLightbox, closeLightbox };
 }
 
 if (document.readyState === "loading") {

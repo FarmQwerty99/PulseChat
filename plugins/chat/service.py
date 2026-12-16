@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any, Iterable, Literal
 
 from fastapi import BackgroundTasks, HTTPException
@@ -21,7 +22,8 @@ from plugins.chat.schemas import (
     MessageResponse,
     ReplySummary,
     UserSummary,
-    validate_group_avatar_url,
+    validate_group_avatar_url,ChatMediaItem, ChatMediaPage, CommonGroupItem, GroupInfoResponse, UserProfileResponse
+    
 )
 
 
@@ -31,7 +33,7 @@ MESSAGE_PAGE_CACHE_TTL_SECONDS = 30
 MESSAGE_PAGE_CACHE_LIMIT = 50
 logger = get_logger(__name__)
 _MESSAGE_DELIVERY_TASKS: set[asyncio.Task[None]] = set()
-
+URL_PATTERN = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
 def _utc_datetime(value: datetime) -> datetime:
     if value.tzinfo is None:
@@ -1128,20 +1130,27 @@ class ChatService:
         return item
 
     async def list_group_members(self, chat_id: int) -> list[GroupMemberItem]:
-        chat = await self.get_chat(chat_id)
+        chat = await self.get_chat(chat_id, require_active=False)
         if chat.type != "group":
             raise HTTPException(status_code=400, detail="Список участников доступен только для групп.")
-        rows = (
-            await self.session.execute(
-                select(ChatMember, User)
-                .join(User, User.id == ChatMember.user_id)
-                .where(
-                    ChatMember.chat_id == chat_id,
+        viewer_membership = await self._get_group_member(chat_id, self.user.id, active_only=False)
+        stmt = (
+            select(ChatMember, User)
+            .join(User, User.id == ChatMember.user_id)
+            .where(ChatMember.chat_id == chat_id)
+        )
+        if viewer_membership is not None and not viewer_membership.is_active and viewer_membership.left_at is not None:
+            stmt = stmt.where(
+                ChatMember.joined_at <= viewer_membership.left_at,
+                or_(
                     ChatMember.is_active.is_(True),
-                )
-                .order_by(ChatMember.joined_at.asc())
+                    ChatMember.left_at >= viewer_membership.left_at,
+                ),
             )
-        ).all()
+        else:
+            stmt = stmt.where(ChatMember.is_active.is_(True))
+
+        rows = (await self.session.execute(stmt.order_by(ChatMember.joined_at.asc()))).all()
         online_flags = await self.kernel.cache.exists_many(
             [f"online:user:{user.id}" for _, user in rows]
         )
@@ -1154,7 +1163,7 @@ class ChatService:
                     avatar_url=user.avatar_url,
                 ),
                 role=member.role,  # type: ignore[arg-type]
-                online=is_online,
+                online=is_online if (viewer_membership and viewer_membership.is_active) else False,
                 joined_at=member.joined_at,
             )
             for (member, user), is_online in zip(rows, online_flags)
@@ -1320,3 +1329,324 @@ class ChatService:
             {"type": "chat.group.updated", "chat_id": chat_id},
         )
         return await self.list_group_members(chat_id)
+
+    @staticmethod
+    def _extract_links(text: str | None) -> list[str]:
+        if not text:
+            return []
+        return list(dict.fromkeys(URL_PATTERN.findall(text)))
+
+    def _chat_media_items(
+        self,
+        raw_messages: list[Message],
+        senders_by_id: dict[int, User],
+    ) -> list[ChatMediaItem]:
+        items: list[ChatMediaItem] = []
+        for msg in raw_messages:
+            links = self._extract_links(msg.content) if msg.msg_type == "text" else []
+            if msg.msg_type == "text" and not links:
+                continue
+            sender = senders_by_id.get(msg.sender_id) if msg.sender_id else None
+            items.append(
+                ChatMediaItem(
+                    id=msg.id,
+                    msg_type=msg.msg_type,
+                    media_url=msg.media_url,
+                    media_meta=msg.media_meta,
+                    content=msg.content,
+                    links=links,
+                    sender_name=sender.display_name if sender else None,
+                    created_at=msg.created_at,
+                )
+            )
+        return items
+
+    async def get_chat_media(
+        self,
+        chat_id: int,
+        tab: Literal["media", "links", "audio"] = "media",
+        before_id: int | None = None,
+        limit: int = 30,
+    ) -> ChatMediaPage:
+        await self.get_chat(chat_id, require_active=False)
+        membership = await self._get_group_member(chat_id, self.user.id, active_only=False)
+
+        stmt = select(Message).where(
+            Message.chat_id == chat_id,
+            Message.is_deleted_for_all.is_(False),
+            self._not_deleted_for_user(),
+        )
+        if membership is not None and not membership.is_active and membership.left_at is not None:
+            stmt = stmt.where(Message.created_at <= membership.left_at)
+        if before_id is not None:
+            stmt = stmt.where(Message.id < before_id)
+
+        if tab == "media":
+            stmt = stmt.where(Message.msg_type.in_(["image", "video"]))
+        elif tab == "audio":
+            stmt = stmt.where(Message.msg_type == "voice")
+        else:
+            stmt = stmt.where(
+                Message.msg_type == "text",
+                or_(
+                    Message.content.ilike("%http://%"),
+                    Message.content.ilike("%https://%"),
+                ),
+            )
+
+        rows = list(
+            (await self.session.scalars(stmt.order_by(Message.id.desc()).limit(limit + 1))).all()
+        )
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+
+        sender_ids = {m.sender_id for m in rows if m.sender_id is not None}
+        senders = (
+            {
+                u.id: u
+                for u in (
+                    await self.session.scalars(select(User).where(User.id.in_(sender_ids)))
+                ).all()
+            }
+            if sender_ids
+            else {}
+        )
+        return ChatMediaPage(
+            items=self._chat_media_items(rows, senders),
+            has_more=has_more,
+        )
+
+    async def clear_chat_for_me(self, chat_id: int) -> dict[str, Any]:
+        chat = await self.get_chat(chat_id, require_active=False)
+        if chat.type == "ai_personal":
+            raise HTTPException(status_code=400, detail="Для очистки ИИ-чата используйте специальную кнопку.")
+
+        rows = list(
+            (
+                await self.session.scalars(
+                    select(Message).where(
+                        Message.chat_id == chat_id,
+                        Message.is_deleted_for_all.is_(False),
+                        self._not_deleted_for_user(),
+                    )
+                )
+            ).all()
+        )
+        from sqlalchemy.orm.attributes import flag_modified
+
+        for msg in rows:
+            deleted_for = list(msg.deleted_for_users or [])
+            if self.user.id not in deleted_for:
+                deleted_for.append(self.user.id)
+                msg.deleted_for_users = deleted_for
+                flag_modified(msg, "deleted_for_users")
+
+        await self.session.commit()
+        await self._invalidate_chat_data(chat_id, (self.user.id,))
+        await self.kernel.ws_manager.send_to_many(
+            [self.user.id],
+            {"type": "chat.cleared", "chat_id": chat_id},
+        )
+        return {"ok": True, "chat_id": chat_id}
+
+    async def get_user_profile(self, target_user_id: int) -> UserProfileResponse:
+        target = await self.session.get(User, target_user_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Пользователь не найден.")
+
+        online = await self.kernel.cache.exists(f"online:user:{target.id}")
+        status_text = online_status(target, online)
+
+        if target.id == self.user.id:
+            return UserProfileResponse(
+                id=target.id,
+                public_id=target.public_id,
+                username=target.username,
+                display_name=target.display_name,
+                avatar_url=target.avatar_url,
+                bio=target.bio,
+                online=True,
+                online_status="в сети",
+                relationship="self",
+            )
+
+        # Проверка блокировки
+        blocks = list(
+            (
+                await self.session.scalars(
+                    select(UserBlock).where(
+                        or_(
+                            and_(
+                                UserBlock.blocker_id == self.user.id,
+                                UserBlock.blocked_id == target.id,
+                            ),
+                            and_(
+                                UserBlock.blocker_id == target.id,
+                                UserBlock.blocked_id == self.user.id,
+                            ),
+                        )
+                    )
+                )
+            ).all()
+        )
+        relationship: Literal[
+            "self",
+            "friends",
+            "none",
+            "outgoing_request",
+            "incoming_request",
+            "blocked_by_me",
+            "blocked_me",
+        ] = "none"
+        friend_request_id: int | None = None
+
+        if any(b.blocker_id == self.user.id for b in blocks):
+            relationship = "blocked_by_me"
+        elif any(b.blocker_id == target.id for b in blocks):
+            relationship = "blocked_me"
+        else:
+            friendship = await self.session.scalar(
+                select(Friendship).where(
+                    or_(
+                        and_(
+                            Friendship.requester_id == self.user.id,
+                            Friendship.addressee_id == target.id,
+                        ),
+                        and_(
+                            Friendship.requester_id == target.id,
+                            Friendship.addressee_id == self.user.id,
+                        ),
+                    )
+                )
+            )
+            if friendship is not None:
+                if friendship.status == "accepted":
+                    relationship = "friends"
+                elif friendship.status == "pending":
+                    friend_request_id = friendship.id
+                    relationship = (
+                        "outgoing_request"
+                        if friendship.requester_id == self.user.id
+                        else "incoming_request"
+                    )
+
+        # Личный чат (если уже существует) + превью медиа
+        direct_chat_id = await self.session.scalar(
+            select(Chat.id)
+            .where(
+                Chat.type == "direct",
+                Chat.id.in_(
+                    select(ChatMember.chat_id).where(ChatMember.user_id == self.user.id)
+                ),
+                Chat.id.in_(
+                    select(ChatMember.chat_id).where(ChatMember.user_id == target.id)
+                ),
+            )
+            .order_by(Chat.id.asc())
+            .limit(1)
+        )
+        media_preview: list[ChatMediaItem] = []
+        if direct_chat_id is not None:
+            page = await self.get_chat_media(direct_chat_id, tab="media", limit=6)
+            media_preview = page.items
+
+        # Общие активные группы
+        my_active_groups = select(ChatMember.chat_id).where(
+            ChatMember.user_id == self.user.id,
+            ChatMember.is_active.is_(True),
+        )
+        target_active_groups = select(ChatMember.chat_id).where(
+            ChatMember.user_id == target.id,
+            ChatMember.is_active.is_(True),
+        )
+        shared_chats = list(
+            (
+                await self.session.scalars(
+                    select(Chat)
+                    .where(
+                        Chat.type == "group",
+                        Chat.id.in_(my_active_groups),
+                        Chat.id.in_(target_active_groups),
+                    )
+                    .order_by(Chat.updated_at.desc())
+                )
+            ).all()
+        )
+        common_groups: list[CommonGroupItem] = []
+        if shared_chats:
+            shared_ids = [c.id for c in shared_chats]
+            count_rows = (
+                await self.session.execute(
+                    select(ChatMember.chat_id, func.count(ChatMember.id))
+                    .where(
+                        ChatMember.chat_id.in_(shared_ids),
+                        ChatMember.is_active.is_(True),
+                    )
+                    .group_by(ChatMember.chat_id)
+                )
+            ).all()
+            counts = {cid: int(cnt) for cid, cnt in count_rows}
+            common_groups = [
+                CommonGroupItem(
+                    id=c.id,
+                    title=c.title or "Группа",
+                    avatar_url=c.avatar_url,
+                    member_count=counts.get(c.id, 1),
+                )
+                for c in shared_chats
+            ]
+
+        return UserProfileResponse(
+            id=target.id,
+            public_id=target.public_id,
+            username=target.username,
+            display_name=target.display_name,
+            avatar_url=target.avatar_url,
+            bio=target.bio,
+            online=online,
+            online_status=status_text,
+            relationship=relationship,
+            friend_request_id=friend_request_id,
+            direct_chat_id=direct_chat_id,
+            common_groups=common_groups,
+            media_preview=media_preview,
+        )
+
+    async def get_group_info(self, chat_id: int) -> GroupInfoResponse:
+        chat = await self.get_chat(chat_id, require_active=False)
+        if chat.type != "group":
+            raise HTTPException(status_code=400, detail="Информация доступна только для групп.")
+        membership = await self._get_group_member(chat_id, self.user.id, active_only=False)
+        is_member = bool(membership and membership.is_active)
+
+        # Если пользователь вышел — считаем состав на момент его выхода (заморозка)
+        count_stmt = select(func.count(ChatMember.id)).where(ChatMember.chat_id == chat_id)
+        if is_member:
+            count_stmt = count_stmt.where(ChatMember.is_active.is_(True))
+        elif membership and membership.left_at is not None:
+            count_stmt = count_stmt.where(
+                ChatMember.joined_at <= membership.left_at,
+                or_(
+                    ChatMember.is_active.is_(True),
+                    ChatMember.left_at >= membership.left_at,
+                ),
+            )
+        else:
+            count_stmt = count_stmt.where(ChatMember.is_active.is_(True))
+
+        member_count = int(await self.session.scalar(count_stmt) or 0)
+        media_page = await self.get_chat_media(chat_id, tab="media", limit=6)
+
+        return GroupInfoResponse(
+            id=chat.id,
+            title=chat.title,
+            description=chat.description,
+            avatar_url=chat.avatar_url,
+            owner_id=chat.owner_id,
+            my_role=(membership.role if (membership and membership.is_active) else "member"),  # type: ignore[arg-type]
+            is_member=is_member,
+            left_at=membership.left_at if membership else None,
+            member_count=member_count,
+            created_at=chat.created_at,
+            media_preview=media_page.items,
+        )

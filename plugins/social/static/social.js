@@ -162,8 +162,18 @@ function userCard(user, { subtitle, actions = [] } = {}) {
   const card = document.createElement("article");
   card.className = "social-user-card";
   card.append(createAvatar(user));
+  
+  const openProfile = () => window.PulseProfile?.openUser(user.id);
+  const av = createAvatar(user);
+  av.style.cursor = "pointer";
+  av.addEventListener("click", openProfile);
+  card.append(av);
 
   const identity = document.createElement("div");
+  identity.className = "social-user-identity";
+  identity.style.cursor = "pointer";
+  identity.addEventListener("click", openProfile);
+
   identity.className = "social-user-identity";
   const name = document.createElement("strong");
   name.textContent = user.display_name;
@@ -173,6 +183,7 @@ function userCard(user, { subtitle, actions = [] } = {}) {
   status.className = user.is_online ? "is-online" : "";
   status.textContent = subtitle || statusLabel(user);
   identity.append(name, handle, status);
+  
   if (user.bio) {
     const bio = document.createElement("p");
     bio.textContent = user.bio;

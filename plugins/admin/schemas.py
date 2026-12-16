@@ -128,3 +128,16 @@ class AuditItem(BaseModel):
 
 class AuditList(BaseModel):
     entries: list[AuditItem]
+
+class UserInspectResponse(BaseModel):
+    user: UserAdminItem
+    avatar_url: str | None = None
+    bio: str | None = None
+    online: bool = False
+    last_seen_at: datetime
+    created_at: datetime
+    total_reports: int = 0
+    open_reports: int = 0
+    resolved_reports: int = 0
+    reports: list[ReportItem] = Field(default_factory=list)
+    audit_entries: list[AuditItem] = Field(default_factory=list)
