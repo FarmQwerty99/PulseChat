@@ -10,9 +10,13 @@ let messages = [];
 const chatHistoryCache = new Map();
 const chatListCache = new Map();
 const chatListRequests = new Map();
+
 let activeHasMore = false;
 let chatOpenSequence = 0;
+let activeChatFetchController = null;
+let activeChatModalKey = null;
 let socket = null;
+
 let socketToken = null;
 let typingTimer = null;
 let typingIdleTimer = null;
@@ -255,6 +259,7 @@ function bindUI() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       closeMessageMenu();
+      activeChatModalKey = null;
       document.querySelector("[data-chat-modal]")?.remove();
     }
   });
@@ -930,6 +935,9 @@ function clearActivityIndicators() {
 async function openChat(chat) {
   const ownerToken = getToken();
   rememberActiveChat();
+  activeChatFetchController?.abort();
+  const controller = new AbortController();
+  activeChatFetchController = controller;
   const sequence = ++chatOpenSequence;
   clearActivityIndicators();
   if (typingIdleTimer) { window.clearTimeout(typingIdleTimer); typingIdleTimer = null; }
@@ -957,7 +965,9 @@ async function openChat(chat) {
     activeHasMore = false;
     chatRoot.querySelector("[data-chat-messages]").replaceChildren();
     try {
-      const page = await api(`/api/chat/${chat.id}/messages?limit=${PAGE_SIZE}`);
+      const page = await api(`/api/chat/${chat.id}/messages?limit=${PAGE_SIZE}`, {
+        signal: controller.signal,
+      });
       if (getToken() !== ownerToken) return;
       const fetchedMessages = page.messages || [];
       if (sequence === chatOpenSequence && activeChat?.id === chat.id) {
@@ -975,6 +985,7 @@ async function openChat(chat) {
       chatRoot.querySelector("[data-chat-load-older]").hidden = !activeHasMore;
       renderMessages({ scrollToBottom: true });
     } catch (error) {
+      if (error?.name === "AbortError") return;
       if (sequence === chatOpenSequence && activeChat?.id === chat.id) throw error;
     }
   }
@@ -1482,8 +1493,19 @@ function applyLiveUserProfileUpdate(updatedUser) {
 /* ================= МОДАЛКА СОЗДАНИЯ ГРУППЫ ================= */
 
 async function openCreateGroupModal() {
+  if (activeChatModalKey === "create-group") return;
+  activeChatModalKey = "create-group";
   document.querySelector("[data-chat-modal]")?.remove();
-  const friendsRes = await api("/api/social/friends").catch(() => ({ friends: [] }));
+  let friendsRes;
+  try {
+    friendsRes = await api("/api/social/friends").catch(() => ({ friends: [] }));
+  } finally {
+    if (activeChatModalKey === "create-group" && !document.querySelector('[data-chat-modal="create-group"]')) {
+      activeChatModalKey = null;
+    }
+  }
+  activeChatModalKey = "create-group";
+
   const friends = (friendsRes.friends || []).map((item) => item.user || item);
   const selected = new Map(); // id -> user
 
@@ -1676,8 +1698,19 @@ function renderGroupDrawerAvatar(container, chat) {
 
 async function openGroupInfoModal(chat) {
   if (chat?.is_member === false) return;
+  const modalKey = `group-info:${chat.id}`;
+  if (activeChatModalKey === modalKey) return;
+  activeChatModalKey = modalKey;
   document.querySelector("[data-chat-modal]")?.remove();
-  const membersData = await api(`/api/chat/${chat.id}/members`);
+  let membersData;
+  try {
+    membersData = await api(`/api/chat/${chat.id}/members`);
+  } catch (error) {
+    if (activeChatModalKey === modalKey) activeChatModalKey = null;
+    throw error;
+  }
+  if (activeChatModalKey !== modalKey) return;
+
   let members = membersData.members || [];
   const myEntry = members.find((m) => m.user.id === currentUserId);
   const canManage = Boolean(myEntry && (myEntry.role === "owner" || myEntry.role === "admin"));
@@ -1766,6 +1799,7 @@ async function openGroupInfoModal(chat) {
   if (descField) descField.value = chat.description || "";
 
   const closeDrawer = () => {
+    if (activeChatModalKey === modalKey) activeChatModalKey = null;
     backdrop.classList.remove("is-open");
     window.setTimeout(() => backdrop.remove(), 200);
   };
@@ -2062,7 +2096,8 @@ async function openGroupInfoModal(chat) {
 
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop || e.target.closest("[data-modal-close]")) {
-      closeDrawer();
+      activeChatModalKey = null;
+      backdrop.remove();
     }
   });
 
@@ -2349,7 +2384,10 @@ function initSidebarSearch() {
         resultsBox.style.display = "flex";
 
         if (!matchedGroups.length && !matchedUsers.length) {
-          resultsBox.innerHTML = `<div style="opacity:0.6; font-size:13px;">Никого и ничего не найдено</div>`;
+          const empty = document.createElement("div");
+          empty.style.cssText = "opacity:0.6; font-size:13px;";
+          empty.textContent = "Никого и ничего не найдено";
+          resultsBox.replaceChildren(empty);
           return;
         }
 
@@ -2402,7 +2440,10 @@ function initSidebarSearch() {
         }
       } catch (err) {
         resultsBox.style.display = "flex";
-        resultsBox.innerHTML = `<div style="color:#ff7b7b; font-size:13px;">Ошибка поиска</div>`;
+        const errDiv = document.createElement("div");
+        errDiv.style.cssText = "color:#ff7b7b; font-size:13px;";
+        errDiv.textContent = "Ошибка поиска";
+        resultsBox.replaceChildren(errDiv);
       }
     }, 300);
   });
