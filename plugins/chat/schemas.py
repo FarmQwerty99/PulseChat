@@ -33,7 +33,7 @@ class UserSummary(BaseModel):
     display_name: str
     username: str
     avatar_url: str | None = None
-
+    equipped_cosmetics: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 class ReplySummary(BaseModel):
     id: int
@@ -188,10 +188,9 @@ class UserProfileResponse(BaseModel):
     ] = "none"
     friend_request_id: int | None = None
     direct_chat_id: int | None = None
+    equipped_cosmetics: dict[str, dict[str, Any]] = Field(default_factory=dict)
     common_groups: list[CommonGroupItem] = Field(default_factory=list)
     media_preview: list[ChatMediaItem] = Field(default_factory=list)
-
-
 class GroupInfoResponse(BaseModel):
     id: int
     title: str | None = None

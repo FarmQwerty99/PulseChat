@@ -26,7 +26,7 @@ from plugins.chat.schemas import (
     
 )
 
-
+from plugins.economy.service import EconomyService
 DELETED_MESSAGE_TEXT = "Это сообщение удалено."
 CHAT_LIST_CACHE_TTL_SECONDS = 20
 MESSAGE_PAGE_CACHE_TTL_SECONDS = 30
@@ -381,7 +381,7 @@ class ChatService:
             [f"online:user:{peer_id}" for peer_id in peer_ids]
         )
         online_by_user_id = dict(zip(peer_ids, online_values))
-
+        cosmetics_by_user_id = await EconomyService(self.session).get_equipped_map_bulk(peer_ids)
         group_ids = [chat.id for chat in chats if chat.type == "group"]
         member_counts: dict[int, int] = {}
         if group_ids:
@@ -427,10 +427,12 @@ class ChatService:
                             display_name=peer.display_name,
                             username=peer.username,
                             avatar_url=peer.avatar_url,
+                            equipped_cosmetics=cosmetics_by_user_id.get(peer.id, {}),
                         )
                         if peer is not None
                         else None
-                    ),member_count=member_counts.get(chat.id) if chat.type == "group" else None,
+                    ),
+                    member_count=member_counts.get(chat.id) if chat.type == "group" else None,
                     online=online,
                     online_status=online_status_str,
                     latest_message=latest_response_by_chat.get(chat.id),
@@ -504,6 +506,7 @@ class ChatService:
             await self.session.refresh(existing)
             await self._invalidate_chat_lists((self.user.id, target_user_id))
         online = await self.kernel.cache.exists(f"online:user:{target.id}")
+        target_cosmetics = await EconomyService(self.session).get_equipped_map(target.id)
         return ChatListItem(
             id=existing.id,
             type="direct",
@@ -515,6 +518,7 @@ class ChatService:
                 display_name=target.display_name,
                 username=target.username,
                 avatar_url=target.avatar_url,
+                equipped_cosmetics=target_cosmetics,
             ),
             online=online,
             online_status=online_status(target, online),
@@ -764,7 +768,12 @@ class ChatService:
             if message.sender_id is not None
             else None
         )
-        return self._message_response(message, reply, sender_user)
+        sender_cosmetics = (
+            await EconomyService(self.session).get_equipped_map(sender_user.id)
+            if sender_user is not None
+            else {}
+        )
+        return self._message_response(message, reply, sender_user, sender_cosmetics)
 
     async def serialize_messages(
         self,
@@ -804,11 +813,13 @@ class ChatService:
             if sender_ids
             else {}
         )
+        cosmetics_by_sender = await EconomyService(self.session).get_equipped_map_bulk(sender_ids)
         return [
             self._message_response(
                 message,
                 replies_by_id.get(message.reply_to_id),
                 senders_by_id.get(message.sender_id) if message.sender_id else None,
+                cosmetics_by_sender.get(message.sender_id, {}) if message.sender_id else {},
             )
             for message in messages
         ]
@@ -818,6 +829,7 @@ class ChatService:
         message: Message,
         reply: Message | None,
         sender: User | None = None,
+        sender_cosmetics: dict[str, dict[str, Any]] | None = None,
     ) -> MessageResponse:
         reply_summary = None
         if reply is not None:
@@ -834,6 +846,7 @@ class ChatService:
                 display_name=sender.display_name,
                 username=sender.username,
                 avatar_url=sender.avatar_url,
+                equipped_cosmetics=sender_cosmetics or {},
             )
             if sender is not None
             else None
@@ -1154,6 +1167,9 @@ class ChatService:
         online_flags = await self.kernel.cache.exists_many(
             [f"online:user:{user.id}" for _, user in rows]
         )
+        cosmetics_by_user = await EconomyService(self.session).get_equipped_map_bulk(
+            [user.id for _, user in rows]
+        )
         return [
             GroupMemberItem(
                 user=UserSummary(
@@ -1161,6 +1177,7 @@ class ChatService:
                     display_name=user.display_name,
                     username=user.username,
                     avatar_url=user.avatar_url,
+                    equipped_cosmetics=cosmetics_by_user.get(user.id, {}),
                 ),
                 role=member.role,  # type: ignore[arg-type]
                 online=is_online if (viewer_membership and viewer_membership.is_active) else False,
@@ -1457,6 +1474,8 @@ class ChatService:
         online = await self.kernel.cache.exists(f"online:user:{target.id}")
         status_text = online_status(target, online)
 
+        target_cosmetics = await EconomyService(self.session).get_equipped_map(target.id)
+
         if target.id == self.user.id:
             return UserProfileResponse(
                 id=target.id,
@@ -1468,6 +1487,8 @@ class ChatService:
                 online=True,
                 online_status="в сети",
                 relationship="self",
+                equipped_cosmetics=target_cosmetics,
+                
             )
 
         # Проверка блокировки

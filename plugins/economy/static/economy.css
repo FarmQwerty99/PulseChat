@@ -1,0 +1,441 @@
+/* === Блокировка прокрутки фона при открытой модалке === */
+body.eco-scroll-lock {
+  overflow: hidden !important;
+}
+
+/* === Безопасные стили персонализации === */
+.pc-frame-neon {
+  box-shadow: 0 0 0 2px #a855f7, 0 0 12px rgba(168, 85, 247, 0.55);
+}
+.pc-frame-gold {
+  box-shadow: 0 0 0 2px #facc15, 0 0 14px rgba(250, 204, 21, 0.65);
+}
+.pc-frame-cyber {
+  box-shadow: 0 0 0 2px #22d3ee, 0 0 16px rgba(236, 72, 153, 0.6);
+  animation: pcCyberPulse 2.4s ease-in-out infinite;
+}
+
+.pc-nick-cyber {
+  background: linear-gradient(90deg, #22d3ee, #a855f7, #ec4899);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  font-weight: 700;
+}
+.pc-nick-gold {
+  background: linear-gradient(90deg, #fde047, #f59e0b, #fef08a);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  font-weight: 700;
+}
+
+.pc-prefix-vip {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(168, 85, 247, 0.22);
+  color: #e9d5ff;
+  border: 1px solid rgba(168, 85, 247, 0.55);
+}
+.pc-prefix-og {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(250, 204, 21, 0.18);
+  color: #fef08a;
+  border: 1px solid rgba(250, 204, 21, 0.55);
+}
+
+.pc-bg-aurora {
+  background: linear-gradient(135deg, #0f172a 0%, #0d9488 45%, #1e1b4b 100%) !important;
+}
+.pc-msg-midnight {
+  background: linear-gradient(135deg, #1e1b4b 0%, #312e81 100%) !important;
+  border: 1px solid rgba(129, 140, 248, 0.35);
+}
+.pc-msg-fx-glow {
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.35);
+}
+
+@keyframes pcCyberPulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.25); }
+}
+
+/* === Кнопки в верхней панели (topbar) === */
+.eco-topbar-group {
+  margin-left: auto;
+  margin-right: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.eco-shop-btn,
+.eco-wallet-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.eco-shop-btn {
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.22), rgba(56, 189, 248, 0.12));
+  color: #f3e8ff;
+}
+
+.eco-shop-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(192, 132, 252, 0.85);
+  box-shadow: 0 0 16px rgba(124, 58, 237, 0.35);
+}
+
+.eco-wallet-pill {
+  padding-right: 6px;
+  border: 1px solid rgba(34, 197, 94, 0.38);
+  background: rgba(15, 23, 20, 0.85);
+  color: #ecfdf5;
+}
+
+.eco-wallet-pill:hover {
+  transform: translateY(-1px);
+  border-color: rgba(74, 222, 128, 0.75);
+  box-shadow: 0 0 14px rgba(34, 197, 94, 0.28);
+}
+
+.eco-plus-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #22c55e;
+  color: #052e16;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.eco-gem-icon {
+  color: #c084fc;
+  filter: drop-shadow(0 0 6px rgba(192, 132, 252, 0.6));
+}
+
+/* === Модальные окна === */
+.eco-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: rgba(5, 7, 12, 0.76);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.eco-modal {
+  width: min(860px, 100%);
+  height: min(700px, 86vh);
+  display: flex;
+  flex-direction: column;
+  background: #11141c;
+  color: #f3f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+}
+
+.eco-modal.eco-modal-compact {
+  width: min(520px, 100%);
+  height: min(580px, 84vh);
+}
+
+.eco-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.eco-header h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.eco-tabs {
+  flex-shrink: 0;
+  display: flex;
+  gap: 6px;
+  padding: 10px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  overflow-x: auto;
+}
+
+.eco-tab {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: #cbd5e1;
+  padding: 7px 14px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.eco-tab:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.06);
+  color: #f8fafc;
+}
+
+.eco-tab.active {
+  background: #7c3aed;
+  border-color: #7c3aed;
+  color: #fff;
+}
+
+.eco-body {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* === Поиск и фильтры === */
+.eco-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.eco-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.eco-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.eco-chip {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #181c26;
+  color: #cbd5e1;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.eco-chip.active {
+  background: rgba(124, 58, 237, 0.28);
+  border-color: #8b5cf6;
+  color: #f5f3ff;
+}
+
+/* === Сетка и карточки === */
+.eco-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.eco-card {
+  background: #171b25;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+
+.eco-card:hover {
+  border-color: rgba(168, 85, 247, 0.45);
+  transform: translateY(-1px);
+}
+
+.eco-card.is-equipped {
+  border-color: rgba(34, 197, 94, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(34, 197, 94, 0.25);
+}
+
+.eco-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.eco-card-title {
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.eco-card-meta {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.eco-rarity {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+.eco-rarity.free { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.eco-rarity.common { background: rgba(148, 163, 184, 0.18); color: #e2e8f0; }
+.eco-rarity.rare { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+.eco-rarity.epic { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; }
+.eco-rarity.mythic { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.eco-rarity.unique { background: rgba(236, 72, 153, 0.22); color: #f9a8d4; }
+
+.eco-preview {
+  height: 52px;
+  border-radius: 10px;
+  background: #0d1017;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  padding: 0 10px;
+}
+
+.eco-card-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.eco-card-actions .eco-btn {
+  flex: 1;
+}
+
+.eco-btn {
+  border: none;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  background: #7c3aed;
+  color: #fff;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.eco-btn:hover:not(:disabled) {
+  background: #6d28d9;
+}
+
+.eco-btn.secondary {
+  background: #252b3b;
+  color: #e2e8f0;
+}
+.eco-btn.secondary:hover:not(:disabled) {
+  background: #30384c;
+}
+
+.eco-btn.success {
+  background: #16a34a;
+  color: #fff;
+}
+.eco-btn.success:hover:not(:disabled) {
+  background: #15803d;
+}
+
+.eco-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.eco-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.eco-input {
+  flex: 1;
+  min-width: 140px;
+  background: #0d1017;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.eco-input:focus {
+  outline: none;
+  border-color: #8b5cf6;
+}
+
+.eco-section-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #e2e8f0;
+  margin-top: 4px;
+}
+
+.eco-note {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  font-size: 13px;
+  color: #e0f2fe;
+}
+
+.eco-tx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.eco-tx-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #171b25;
+  font-size: 12px;
+}

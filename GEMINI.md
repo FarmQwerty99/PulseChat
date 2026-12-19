@@ -19,8 +19,9 @@ PulseChat — модульный асинхронный веб-мессендж�
 - `core/` — конфигурация, БД, кэш, хранение медиа, WebSocket-менеджер,
   EventBus, хуки, права, планировщик и контекст ядра.
 - `plugins/auth/` — регистрация, вход, JWT, профиль и сброс пароля.
-- `plugins/chat/` — REST/WebSocket чаты, история и сообщения; браузерный код
-  находится в `plugins/chat/static/`.
+- `plugins/chat/` — REST/WebSocket чаты, группы, универсальные профили
+  (`profile.js` / `profile.css`, `window.PulseProfile`), вкладки медиа и
+  очистка чата у себя; браузерный код находится в `plugins/chat/static/`.
 - `plugins/social/` — поиск пользователей, контакты, блокировки и события.
 - `plugins/media/` — валидация и загрузка медиа, стикеры и UI медиа.
 - `plugins/ai_bot/` — персональный Gemini-чат.
