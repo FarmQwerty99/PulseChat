@@ -33,7 +33,7 @@ from plugins.chat.schemas import (
     MessageCreate,
     MessagePage,
     MessageResponse,
-    MessageUpdate,
+    MessageUpdate,ChatMediaPage, GroupInfoResponse, UserProfileResponse
 )
 from plugins.chat.service import ChatService
 
@@ -200,7 +200,52 @@ async def delete_message(
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await _service(request, session, user).delete_message(message_id, scope)
+@router.get("/users/{user_id}/profile", response_model=UserProfileResponse)
+async def get_user_profile(
+    request: Request,
+    user_id: int = Path(gt=0),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> UserProfileResponse:
+    return await _service(request, session, user).get_user_profile(user_id)
 
+
+@router.get("/{chat_id}/info", response_model=GroupInfoResponse)
+async def get_group_info(
+    request: Request,
+    chat_id: int = Path(gt=0),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> GroupInfoResponse:
+    return await _service(request, session, user).get_group_info(chat_id)
+
+
+@router.get("/{chat_id}/media", response_model=ChatMediaPage)
+async def get_chat_media(
+    request: Request,
+    chat_id: int = Path(gt=0),
+    tab: Literal["media", "links", "audio"] = Query(default="media"),
+    before_id: int | None = Query(default=None, gt=0),
+    limit: int = Query(default=30, ge=1, le=100),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> ChatMediaPage:
+    return await _service(request, session, user).get_chat_media(
+        chat_id,
+        tab=tab,
+        before_id=before_id,
+        limit=limit,
+    )
+
+
+@router.post("/{chat_id}/clear")
+async def clear_chat_history(
+    request: Request,
+    chat_id: int = Path(gt=0),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await _service(request, session, user).clear_chat_for_me(chat_id)
 
 @router.websocket("/ws")
 async def chat_events(

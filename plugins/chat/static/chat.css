@@ -742,3 +742,14 @@
 .chat-drawer-leave-btn:hover {
   background: #331920;
 }
+.chat-group-msg-avatar {
+  width: 30px;
+  height: 30px;
+  font-size: 11px;
+  margin-right: 8px;
+  align-self: flex-end;
+  cursor: pointer;
+}
+.chat-group-msg-avatar:hover {
+  border-color: #8f7df5;
+}

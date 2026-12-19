@@ -75,6 +75,7 @@ class UserResponse(BaseModel):
     bio: str | None
     global_role: str
     created_at: datetime
+    equipped_cosmetics: dict[str, dict] = Field(default_factory=dict)
 
 
 class TokenResponse(BaseModel):

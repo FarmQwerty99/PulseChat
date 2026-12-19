@@ -297,6 +297,8 @@ HTTP and WebSocket requests reuse `get_current_user` and
 | `PATCH /api/chat/{chat_id}/members/{target_user_id}/role` | Promote/demote `admin`/`member` (`owner` or `admin`; `owner` and self immutable) |
 | `GET /api/chat/{chat_id}/messages` | Return a page of messages visible to the current user (capped at `left_at` for inactive members), with reply excerpts |
 | `POST /api/chat/{chat_id}/messages` | Run `before_message_send`, persist text or media, fan out to active members over WebSocket, and publish `message.created` |
+| `GET /api/chat/{chat_id}/media` | Return chat media tabs (`media`, `links`, `audio`) filtered by visibility for the current user |
+| `POST /api/chat/{chat_id}/clear` | Hide all existing messages in the chat for the current user via `deleted_for_users` (`flag_modified`) |
 | `PATCH /api/chat/messages/{message_id}` | Edit the author's text message |
 | `DELETE /api/chat/messages/{message_id}?scope=me\|all` | Hide a message for the current user or delete for all (author, or group `owner`/`admin` within role bounds) |
 | `WS /api/chat/ws?token=<JWT>` | Receive chat changes; send `chat.typing` and `chat.message.send` events |
@@ -438,10 +440,14 @@ Use one application worker with the current in-process WebSocket manager and
 scheduler. Multi-worker deployment requires shared WebSocket fan-out and
 coordinated background-task execution.
 
-## Current security status (2026-12-12)
+
+## Current security status (2026-12-17)
 
 Both high-severity issues from the 2026-12-12 review (stored HTML injection in
 chat/group/search UI and `dev_code` fallback when SMTP is absent) have been
-resolved and covered by regression tests in `tests/`. Remaining hardening items
-(cookie-based JWT storage, short-lived WebSocket tickets, Compose credentials,
-and CSP) are tracked in [SECURITY-REVIEW.md](SECURITY-REVIEW.md).
+resolved and covered by regression tests in `tests/`. The 2026-12-16 update
+added universal user/group profile drawers (`profile.js`/`profile.css`), chat
+clearing (`deleted_for_users` with `flag_modified`), SQLite WAL mode /
+`busy_timeout=30000`, and the moderator/admin Inspector GUI. Remaining hardening
+items (cookie-based JWT storage, short-lived WebSocket tickets, Compose
+credentials, and CSP) are tracked in [SECURITY-REVIEW.md](SECURITY-REVIEW.md).

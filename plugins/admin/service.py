@@ -22,6 +22,7 @@ from plugins.admin.schemas import (
     ReportResolution,
     ReportStatus,
     UserAdminItem,
+    UserInspectResponse,
     UserRole,
 )
 
@@ -563,6 +564,109 @@ class AdminService:
             AuditLog(actor_id=actor.id, action=action, target_info=target_info)
         )
 
+    async def inspect_user(self, user_id: int) -> UserInspectResponse:
+        target = await self._target_user(user_id)
+        online = await self.kernel.cache.exists(f"online:user:{target.id}")
+
+        raw_reports = list(
+            (
+                await self.session.scalars(
+                    select(ModerationReport)
+                    .where(ModerationReport.target_user_id == target.id)
+                    .order_by(ModerationReport.created_at.desc(), ModerationReport.id.desc())
+                    .limit(50)
+                )
+            ).all()
+        )
+        reporter_ids = {r.reporter_id for r in raw_reports}
+        reporters = (
+            {
+                u.id: u
+                for u in (
+                    await self.session.scalars(select(User).where(User.id.in_(reporter_ids)))
+                ).all()
+            }
+            if reporter_ids
+            else {}
+        )
+        report_items = [
+            _report_item(r, reporters[r.reporter_id], target)
+            for r in raw_reports
+            if r.reporter_id in reporters
+        ]
+
+        total_reports = int(
+            await self.session.scalar(
+                select(func.count(ModerationReport.id)).where(
+                    ModerationReport.target_user_id == target.id
+                )
+            )
+            or 0
+        )
+        open_reports = int(
+            await self.session.scalar(
+                select(func.count(ModerationReport.id)).where(
+                    ModerationReport.target_user_id == target.id,
+                    ModerationReport.status == "pending",
+                )
+            )
+            or 0
+        )
+        resolved_reports = int(
+            await self.session.scalar(
+                select(func.count(ModerationReport.id)).where(
+                    ModerationReport.target_user_id == target.id,
+                    ModerationReport.status == "resolved",
+                )
+            )
+            or 0
+        )
+
+        recent_audit = await self.audit(100)
+        user_audit = [
+            entry
+            for entry in recent_audit
+            if isinstance(entry.target_info, dict)
+            and entry.target_info.get("target_user_id") == target.id
+        ][:30]
+
+        return UserInspectResponse(
+            user=_user_item(target),
+            avatar_url=target.avatar_url,
+            bio=target.bio,
+            online=online,
+            last_seen_at=target.last_seen_at,
+            created_at=target.created_at,
+            total_reports=total_reports,
+            open_reports=open_reports,
+            resolved_reports=resolved_reports,
+            reports=report_items,
+            audit_entries=user_audit,
+        )
+
+    async def reset_user_avatar(self, actor: User, user_id: int) -> UserAdminItem:
+        target = await self._target_user(user_id)
+        self._assert_can_moderate(actor, target)
+        target.avatar_url = None
+        self._add_audit(
+            actor,
+            "user.avatar.reset",
+            {"target_user_id": target.id, "target_username": target.username},
+        )
+        await self.session.commit()
+        await self.kernel.ws_manager.send_to_many(
+            [target.id],
+            {
+                "type": "user.profile.updated",
+                "user": {
+                    "id": target.id,
+                    "display_name": target.display_name,
+                    "username": target.username,
+                    "avatar_url": None,
+                },
+            },
+        )
+        return _user_item(target)
 
 def _admin_email() -> str | None:
     configured = os.getenv("ADMIN_EMAIL")

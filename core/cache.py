@@ -337,3 +337,17 @@ class SafeCache:
             return {"status": "error", "active": False}
         finally:
             record_redis_operation(time.perf_counter() - started_at)
+
+    async def _deactivate_redis(self) -> None:
+        async with self._redis_lock:
+            client, self._redis = self._redis, None
+            self.is_redis_active = False
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                logger.exception("Failed to close Redis client")
+
+    async def _fallback(self, operation: str) -> None:
+        logger.warning("Redis operation '%s' failed; switching to in-memory cache", operation)
+        await self._deactivate_redis()

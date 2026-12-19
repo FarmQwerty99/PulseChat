@@ -10,9 +10,13 @@ let messages = [];
 const chatHistoryCache = new Map();
 const chatListCache = new Map();
 const chatListRequests = new Map();
+
 let activeHasMore = false;
 let chatOpenSequence = 0;
+let activeChatFetchController = null;
+let activeChatModalKey = null;
 let socket = null;
+
 let socketToken = null;
 let typingTimer = null;
 let typingIdleTimer = null;
@@ -174,9 +178,15 @@ function bindUI() {
 
   chatRoot?.addEventListener("click", (event) => {
     const headerUser = event.target.closest("[data-chat-header-user]");
-    if (headerUser && activeChat?.type === "group" && activeChat.is_member !== false) {
-      openGroupInfoModal(activeChat).catch(showError);
-      return;
+    if (headerUser && activeChat) {
+      if (activeChat.type === "group") {
+        window.PulseProfile?.openGroup(activeChat.id);
+        return;
+      }
+      if (activeChat.type === "direct" && activeChat.peer?.id) {
+        window.PulseProfile?.openUser(activeChat.peer.id, { chatId: activeChat.id });
+        return;
+      }
     }
 
     const trigger = event.target.closest("[data-chat-menu-trigger]");
@@ -255,6 +265,7 @@ function bindUI() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       closeMessageMenu();
+      activeChatModalKey = null;
       document.querySelector("[data-chat-modal]")?.remove();
     }
   });
@@ -491,18 +502,43 @@ function renderMessage(message) {
 
   const showGroupSender =
     activeChat?.type === "group" && !mine && message.sender_type === "user";
-
+  if (showGroupSender && message.sender_id) {
+    const senderAv = avatar(
+      message.sender || { id: message.sender_id, display_name: `Участник #${message.sender_id}` },
+      "user",
+    );
+    senderAv.classList.add("chat-group-msg-avatar");
+    senderAv.title = "Нажмите для просмотра фото";
+    senderAv.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const targetUserId = message.sender_id;
+      const avatarUrl = message.sender?.avatar_url;
+      if (avatarUrl && window.PulseMedia?.openLightbox) {
+        window.PulseMedia.openLightbox(avatarUrl, {
+          actionLabel: "Подробнее",
+          onAction: () => window.PulseProfile?.openUser(targetUserId, { chatId: message.chat_id }),
+        });
+      } else {
+        window.PulseProfile?.openUser(targetUserId, { chatId: message.chat_id });
+      }
+    });
+    row.append(senderAv);
+  }
   const messageType = message.is_deleted_for_all ? "text" : message.msg_type || "text";
-  if (messageType === "sticker" && message.media_url) {
-    row.classList.add("is-sticker");
+  if (message.msg_type === "sticker") {
     const stickerWrap = document.createElement("div");
     stickerWrap.className = "chat-sticker-wrap";
     if (showGroupSender) {
       const senderLabel = document.createElement("span");
       senderLabel.className = "chat-message-sender";
-      if (message.sender_id) senderLabel.dataset.userNameId = String(message.sender_id);
-      senderLabel.textContent =
-        message.sender?.display_name || `Участник #${message.sender_id}`;
+      senderLabel.textContent = message.sender?.display_name || `Участник #${message.sender_id}`;
+      senderLabel.style.cursor = "pointer";
+      senderLabel.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (message.sender_id) {
+          window.PulseProfile?.openUser(message.sender_id, { chatId: message.chat_id });
+        }
+      });
       stickerWrap.append(senderLabel);
     }
     const sticker = document.createElement("img");
@@ -529,9 +565,14 @@ function renderMessage(message) {
   if (showGroupSender) {
     const senderLabel = document.createElement("span");
     senderLabel.className = "chat-message-sender";
-    if (message.sender_id) senderLabel.dataset.userNameId = String(message.sender_id);
-    senderLabel.textContent =
-      message.sender?.display_name || `Участник #${message.sender_id}`;
+    senderLabel.textContent = message.sender?.display_name || `Участник #${message.sender_id}`;
+    senderLabel.style.cursor = "pointer";
+    senderLabel.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (message.sender_id) {
+        window.PulseProfile?.openUser(message.sender_id, { chatId: message.chat_id });
+      }
+    });
     bubble.append(senderLabel);
   }
 
@@ -698,11 +739,16 @@ function setHeader(chat) {
   header.hidden = false;
   empty.hidden = true;
   syncChatMembershipUI(chat);
-  const canOpenGroupInfo = chat.type === "group" && chat.is_member !== false;
+  const canOpenProfile = chat.type === "group" || (chat.type === "direct" && Boolean(chat.peer?.id));
   const userBlock = header.querySelector("[data-chat-header-user]");
   userBlock.replaceChildren();
-  userBlock.classList.toggle("is-clickable", canOpenGroupInfo);
-  userBlock.title = canOpenGroupInfo ? "Открыть информацию о группе" : "";
+  userBlock.classList.toggle("is-clickable", canOpenProfile);
+  userBlock.title =
+    chat.type === "group"
+      ? "Открыть данные группы"
+      : chat.type === "direct"
+        ? "Открыть профиль пользователя"
+        : "";
 
   if (chat.type === "ai_personal") {
     userBlock.append(avatar(null, "ai"));
@@ -728,9 +774,9 @@ function setHeader(chat) {
     chat.type === "ai_personal"
       ? "Ваш личный ИИ-ассистент"
       : chat.type === "group"
-        ? canOpenGroupInfo
+        ? chat.is_member !== false
           ? `${pluralMembers(chat.member_count || 1)} · нажмите для управления`
-          : pluralMembers(chat.member_count || 0)
+          : `${pluralMembers(chat.member_count || 0)} · архив`
         : `@${chat.peer?.username || ""}`;
   identity.append(name, handle);
   userBlock.append(identity);
@@ -930,6 +976,9 @@ function clearActivityIndicators() {
 async function openChat(chat) {
   const ownerToken = getToken();
   rememberActiveChat();
+  activeChatFetchController?.abort();
+  const controller = new AbortController();
+  activeChatFetchController = controller;
   const sequence = ++chatOpenSequence;
   clearActivityIndicators();
   if (typingIdleTimer) { window.clearTimeout(typingIdleTimer); typingIdleTimer = null; }
@@ -957,7 +1006,9 @@ async function openChat(chat) {
     activeHasMore = false;
     chatRoot.querySelector("[data-chat-messages]").replaceChildren();
     try {
-      const page = await api(`/api/chat/${chat.id}/messages?limit=${PAGE_SIZE}`);
+      const page = await api(`/api/chat/${chat.id}/messages?limit=${PAGE_SIZE}`, {
+        signal: controller.signal,
+      });
       if (getToken() !== ownerToken) return;
       const fetchedMessages = page.messages || [];
       if (sequence === chatOpenSequence && activeChat?.id === chat.id) {
@@ -975,6 +1026,7 @@ async function openChat(chat) {
       chatRoot.querySelector("[data-chat-load-older]").hidden = !activeHasMore;
       renderMessages({ scrollToBottom: true });
     } catch (error) {
+      if (error?.name === "AbortError") return;
       if (sequence === chatOpenSequence && activeChat?.id === chat.id) throw error;
     }
   }
@@ -1482,8 +1534,19 @@ function applyLiveUserProfileUpdate(updatedUser) {
 /* ================= МОДАЛКА СОЗДАНИЯ ГРУППЫ ================= */
 
 async function openCreateGroupModal() {
+  if (activeChatModalKey === "create-group") return;
+  activeChatModalKey = "create-group";
   document.querySelector("[data-chat-modal]")?.remove();
-  const friendsRes = await api("/api/social/friends").catch(() => ({ friends: [] }));
+  let friendsRes;
+  try {
+    friendsRes = await api("/api/social/friends").catch(() => ({ friends: [] }));
+  } finally {
+    if (activeChatModalKey === "create-group" && !document.querySelector('[data-chat-modal="create-group"]')) {
+      activeChatModalKey = null;
+    }
+  }
+  activeChatModalKey = "create-group";
+
   const friends = (friendsRes.friends || []).map((item) => item.user || item);
   const selected = new Map(); // id -> user
 
@@ -1676,8 +1739,19 @@ function renderGroupDrawerAvatar(container, chat) {
 
 async function openGroupInfoModal(chat) {
   if (chat?.is_member === false) return;
+  const modalKey = `group-info:${chat.id}`;
+  if (activeChatModalKey === modalKey) return;
+  activeChatModalKey = modalKey;
   document.querySelector("[data-chat-modal]")?.remove();
-  const membersData = await api(`/api/chat/${chat.id}/members`);
+  let membersData;
+  try {
+    membersData = await api(`/api/chat/${chat.id}/members`);
+  } catch (error) {
+    if (activeChatModalKey === modalKey) activeChatModalKey = null;
+    throw error;
+  }
+  if (activeChatModalKey !== modalKey) return;
+
   let members = membersData.members || [];
   const myEntry = members.find((m) => m.user.id === currentUserId);
   const canManage = Boolean(myEntry && (myEntry.role === "owner" || myEntry.role === "admin"));
@@ -1766,6 +1840,7 @@ async function openGroupInfoModal(chat) {
   if (descField) descField.value = chat.description || "";
 
   const closeDrawer = () => {
+    if (activeChatModalKey === modalKey) activeChatModalKey = null;
     backdrop.classList.remove("is-open");
     window.setTimeout(() => backdrop.remove(), 200);
   };
@@ -2062,7 +2137,8 @@ async function openGroupInfoModal(chat) {
 
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop || e.target.closest("[data-modal-close]")) {
-      closeDrawer();
+      activeChatModalKey = null;
+      backdrop.remove();
     }
   });
 
@@ -2207,7 +2283,16 @@ function handleSocketMessage(event) {
     }
   } else if (payload.type === "chat.error") {
     window.PulseCore.showToast({ message: payload.detail || "Ошибка чата.", type: "error" });
+  } else if (payload.type === "chat.cleared") {
+    chatHistoryCache.delete(payload.chat_id);
+    if (activeChat?.id === payload.chat_id) {
+      messages = [];
+      activeHasMore = false;
+      renderMessages();
+    }
+    scheduleChatListRefresh();
   }
+    
 }
 
 function syncSocket() {
@@ -2349,7 +2434,10 @@ function initSidebarSearch() {
         resultsBox.style.display = "flex";
 
         if (!matchedGroups.length && !matchedUsers.length) {
-          resultsBox.innerHTML = `<div style="opacity:0.6; font-size:13px;">Никого и ничего не найдено</div>`;
+          const empty = document.createElement("div");
+          empty.style.cssText = "opacity:0.6; font-size:13px;";
+          empty.textContent = "Никого и ничего не найдено";
+          resultsBox.replaceChildren(empty);
           return;
         }
 
@@ -2402,7 +2490,10 @@ function initSidebarSearch() {
         }
       } catch (err) {
         resultsBox.style.display = "flex";
-        resultsBox.innerHTML = `<div style="color:#ff7b7b; font-size:13px;">Ошибка поиска</div>`;
+        const errDiv = document.createElement("div");
+        errDiv.style.cssText = "color:#ff7b7b; font-size:13px;";
+        errDiv.textContent = "Ошибка поиска";
+        resultsBox.replaceChildren(errDiv);
       }
     }, 300);
   });
@@ -2453,6 +2544,7 @@ function initialize() {
         throw new Error("Персональный ИИ-чат пока недоступен.");
       });
     },
+    refreshChats: () => loadChatList().catch(showError),
   };
   window.addEventListener("beforeunload", () => {
     window.clearInterval(tokenPoll);

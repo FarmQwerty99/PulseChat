@@ -33,7 +33,7 @@ class UserSummary(BaseModel):
     display_name: str
     username: str
     avatar_url: str | None = None
-
+    equipped_cosmetics: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 class ReplySummary(BaseModel):
     id: int
@@ -144,3 +144,62 @@ class GroupMemberRoleUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["admin", "member"]
+
+class CommonGroupItem(BaseModel):
+    id: int
+    title: str
+    avatar_url: str | None = None
+    member_count: int
+
+
+class ChatMediaItem(BaseModel):
+    id: int
+    msg_type: str
+    media_url: str | None = None
+    media_meta: dict[str, Any] | None = None
+    content: str | None = None
+    links: list[str] = Field(default_factory=list)
+    sender_name: str | None = None
+    created_at: datetime
+
+
+class ChatMediaPage(BaseModel):
+    items: list[ChatMediaItem]
+    has_more: bool
+
+
+class UserProfileResponse(BaseModel):
+    id: int
+    public_id: str
+    username: str
+    display_name: str
+    avatar_url: str | None = None
+    bio: str | None = None
+    online: bool = False
+    online_status: str
+    relationship: Literal[
+        "self",
+        "friends",
+        "none",
+        "outgoing_request",
+        "incoming_request",
+        "blocked_by_me",
+        "blocked_me",
+    ] = "none"
+    friend_request_id: int | None = None
+    direct_chat_id: int | None = None
+    equipped_cosmetics: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    common_groups: list[CommonGroupItem] = Field(default_factory=list)
+    media_preview: list[ChatMediaItem] = Field(default_factory=list)
+class GroupInfoResponse(BaseModel):
+    id: int
+    title: str | None = None
+    description: str | None = None
+    avatar_url: str | None = None
+    owner_id: int | None = None
+    my_role: Literal["owner", "admin", "member"] = "member"
+    is_member: bool = True
+    left_at: datetime | None = None
+    member_count: int = 0
+    created_at: datetime
+    media_preview: list[ChatMediaItem] = Field(default_factory=list)

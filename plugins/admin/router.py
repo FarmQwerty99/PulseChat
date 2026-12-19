@@ -20,6 +20,7 @@ from plugins.admin.schemas import (
     ReportResolution,
     ReportStatus,
     RoleUpdate,
+    UserInspectResponse,
     UserList,
 )
 from plugins.admin.service import AdminService
@@ -186,3 +187,23 @@ async def audit_log(
     session: AsyncSession = Depends(get_db),
 ) -> AuditList:
     return AuditList(entries=await _service(request, session).audit(limit))
+
+@router.get("/users/{user_id}/inspect", response_model=UserInspectResponse)
+async def inspect_user(
+    request: Request,
+    user_id: int,
+    _: Annotated[User, Depends(require_permission("reports.review"))],
+    session: AsyncSession = Depends(get_db),
+) -> UserInspectResponse:
+    return await _service(request, session).inspect_user(user_id)
+
+
+@router.post("/users/{user_id}/reset-avatar", response_model=UserList)
+async def reset_user_avatar(
+    request: Request,
+    user_id: int,
+    user: Annotated[User, Depends(require_permission("users.ban"))],
+    session: AsyncSession = Depends(get_db),
+) -> UserList:
+    updated = await _service(request, session).reset_user_avatar(user, user_id)
+    return UserList(users=[updated])
